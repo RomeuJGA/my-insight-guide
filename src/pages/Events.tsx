@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   type EventItem, type Registration,
-  REGISTRATION_LABELS, REGISTRATION_CLASSES, PROOF_ACCEPT,
+  PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT, isValidEmail, isValidPhone,
   fmtDateTime, fmtShort, fmtPrice, canCancel, cancelDeadline, registrationOpen, seatsLeft,
   errorText, validateProofFile, uploadProof, openProof,
 } from "@/lib/events";
@@ -42,7 +42,7 @@ const Events = () => {
   const [loading, setLoading] = useState(true);
 
   const [registering, setRegistering] = useState<EventItem | null>(null);
-  const [form, setForm] = useState({ full_name: "", phone: "", notes: "" });
+  const [form, setForm] = useState({ full_name: "", email: "", phone: "", notes: "" });
   const [submitting, setSubmitting] = useState(false);
 
   const [uploadingId, setUploadingId] = useState<string | null>(null);
@@ -97,7 +97,14 @@ const Events = () => {
   );
 
   const openRegister = (ev: EventItem) => {
-    setForm({ full_name: profile?.full_name ?? "", phone: "", notes: "" });
+    // Reaproveita os dados da última inscrição, se houver.
+    const last = regs[0];
+    setForm({
+      full_name: last?.full_name ?? profile?.full_name ?? "",
+      email: last?.email ?? user?.email ?? "",
+      phone: last?.phone ?? "",
+      notes: "",
+    });
     setRegistering(ev);
   };
 
@@ -107,11 +114,20 @@ const Events = () => {
       toast.error("Indique o seu nome completo.");
       return;
     }
+    if (!isValidEmail(form.email)) {
+      toast.error("Indique um email válido.");
+      return;
+    }
+    if (!isValidPhone(form.phone)) {
+      toast.error("Indique um número de telemóvel válido.");
+      return;
+    }
     setSubmitting(true);
     const { error } = await supabase.rpc("register_for_event" as never, {
       _event_id: registering.id,
       _full_name: form.full_name.trim(),
-      _phone: form.phone.trim() || null,
+      _email: form.email.trim(),
+      _phone: form.phone.trim(),
       _notes: form.notes.trim() || null,
     } as never);
     setSubmitting(false);
@@ -119,7 +135,7 @@ const Events = () => {
       toast.error(errorText(error));
       return;
     }
-    toast.success("Inscrição feita. Falta enviar o comprovativo de pagamento.");
+    toast.success("Está inscrito! Veja abaixo como pagar.");
     setRegistering(null);
     await load();
     document.getElementById("minhas-inscricoes")?.scrollIntoView({ behavior: "smooth" });
@@ -135,7 +151,7 @@ const Events = () => {
     setUploadingId(reg.id);
     try {
       await uploadProof(user.id, reg, file);
-      toast.success("Comprovativo enviado. Vai ser verificado em breve.");
+      toast.success("Comprovativo enviado. Obrigado!");
       await load();
     } catch (err) {
       toast.error(errorText(err, "Não foi possível enviar o comprovativo."));
@@ -210,7 +226,7 @@ const Events = () => {
                     {myRegs.map((reg) => {
                       const ev = eventById[reg.event_id];
                       const past = new Date(ev.starts_at).getTime() < Date.now();
-                      const needsProof = reg.status === "pending_payment" || reg.status === "rejected";
+                      const needsProof = reg.payment_status === "unpaid" || reg.payment_status === "proof_rejected";
                       const cancellable = !past && canCancel(ev);
                       return (
                         <article key={reg.id} className="rounded-2xl border border-border bg-card p-5 md:p-6">
@@ -219,9 +235,12 @@ const Events = () => {
                               <h3 className="font-serif text-xl">{ev.title}</h3>
                               <p className="text-sm text-muted-foreground first-letter:uppercase">{fmtDateTime(ev.starts_at)}</p>
                             </div>
-                            <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${REGISTRATION_CLASSES[reg.status]}`}>
-                              {REGISTRATION_LABELS[reg.status]}
-                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${REGISTERED_BADGE}`}>Inscrito</span>
+                              <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${PAYMENT_CLASSES[reg.payment_status]}`}>
+                                {PAYMENT_LABELS[reg.payment_status]}
+                              </span>
+                            </div>
                           </div>
 
                           {ev.status === "cancelled" && (
@@ -230,9 +249,10 @@ const Events = () => {
                             </p>
                           )}
 
-                          {reg.status === "rejected" && reg.rejection_reason && (
+                          {reg.payment_status === "proof_rejected" && (
                             <p className="mt-3 text-sm rounded-xl bg-destructive/10 text-destructive px-4 py-3">
-                              <strong>Motivo:</strong> {reg.rejection_reason}
+                              O comprovativo enviado não foi aceite. Continua inscrito.
+                              {reg.rejection_reason && <><br /><strong>Motivo:</strong> {reg.rejection_reason}</>}
                             </p>
                           )}
 
@@ -240,35 +260,39 @@ const Events = () => {
                             <div className="mt-4 rounded-xl bg-muted/60 px-4 py-3 text-sm">
                               <p className="font-medium mb-1">Como pagar</p>
                               {fmtPrice(ev.price_eur) && <p className="mb-1">Valor: <strong>{fmtPrice(ev.price_eur)}</strong></p>}
-                              <p className="whitespace-pre-line text-muted-foreground">
-                                {ev.payment_instructions?.trim() || "As instruções de pagamento serão enviadas em breve."}
+                              {ev.payment_instructions?.trim() && (
+                                <p className="whitespace-pre-line text-muted-foreground">{ev.payment_instructions}</p>
+                              )}
+                              <p className="mt-2 text-muted-foreground">
+                                {ev.pay_on_day
+                                  ? "Pode pagar antes e enviar aqui o comprovativo, ou pagar no dia do evento."
+                                  : "Envie aqui o comprovativo depois de pagar."}
                               </p>
                             </div>
                           )}
 
-                          {reg.status === "proof_submitted" && (
+                          {reg.payment_status === "proof_submitted" && (
                             <p className="mt-4 text-sm text-muted-foreground flex items-center gap-2">
-                              <Clock className="w-4 h-4" /> Recebemos o seu comprovativo
-                              {reg.proof_uploaded_at && ` (${fmtShort(reg.proof_uploaded_at)})`}. Está a aguardar verificação.
+                              <Clock className="w-4 h-4 shrink-0" /> Recebemos o seu comprovativo
+                              {reg.proof_uploaded_at && ` (${fmtShort(reg.proof_uploaded_at)})`}. Vamos confirmar o pagamento.
                             </p>
                           )}
 
-                          {reg.status === "confirmed" && (
-                            <div className="mt-4 text-sm">
-                              <p className="flex items-center gap-2 text-green-700 dark:text-green-400">
-                                <CheckCircle2 className="w-4 h-4" /> A sua inscrição está confirmada. Até breve!
-                              </p>
-                              {privateInfo[ev.id] && (
-                                <div className="mt-3 rounded-xl bg-muted/60 px-4 py-3">
-                                  <p className="font-medium mb-1">Informação para os participantes</p>
-                                  <p className="whitespace-pre-line text-muted-foreground break-words">{privateInfo[ev.id]}</p>
-                                </div>
-                              )}
+                          {reg.payment_status === "paid" && (
+                            <p className="mt-4 text-sm flex items-center gap-2 text-green-700 dark:text-green-400">
+                              <CheckCircle2 className="w-4 h-4 shrink-0" /> Pagamento confirmado. Até breve!
+                            </p>
+                          )}
+
+                          {privateInfo[ev.id] && ev.status === "published" && (
+                            <div className="mt-3 rounded-xl bg-muted/60 px-4 py-3 text-sm">
+                              <p className="font-medium mb-1">Informação para os participantes</p>
+                              <p className="whitespace-pre-line text-muted-foreground break-words">{privateInfo[ev.id]}</p>
                             </div>
                           )}
 
                           <div className="mt-5 flex flex-wrap items-center gap-2">
-                            {reg.status !== "confirmed" && ev.status === "published" && !past && (
+                            {reg.payment_status !== "paid" && ev.status === "published" && !past && (
                               <>
                                 <input
                                   ref={(el) => { fileInputs.current[reg.id] = el; }}
@@ -279,7 +303,7 @@ const Events = () => {
                                 />
                                 <Button
                                   size="sm"
-                                  variant={needsProof ? "default" : "outline"}
+                                  variant={needsProof && !ev.pay_on_day ? "default" : "outline"}
                                   disabled={uploadingId === reg.id}
                                   onClick={() => fileInputs.current[reg.id]?.click()}
                                   className="rounded-full"
@@ -360,7 +384,11 @@ const Events = () => {
                                 <li className="flex items-start gap-2"><MapPin className="w-4 h-4 mt-0.5 shrink-0" />{ev.location}</li>
                               )}
                               {fmtPrice(ev.price_eur) && (
-                                <li className="flex items-start gap-2"><Euro className="w-4 h-4 mt-0.5 shrink-0" />{fmtPrice(ev.price_eur)}</li>
+                                <li className="flex items-start gap-2">
+                                  <Euro className="w-4 h-4 mt-0.5 shrink-0" />
+                                  {fmtPrice(ev.price_eur)}
+                                  {Number(ev.price_eur) > 0 && ev.pay_on_day && " · pode pagar no dia"}
+                                </li>
                               )}
                               {left !== null && (
                                 <li className="flex items-start gap-2">
@@ -383,7 +411,7 @@ const Events = () => {
                                 href="#minhas-inscricoes"
                                 className="inline-flex items-center gap-2 text-sm font-medium text-primary"
                               >
-                                <CheckCircle2 className="w-4 h-4" /> Já está inscrito · {REGISTRATION_LABELS[mine.status]}
+                                <CheckCircle2 className="w-4 h-4" /> Já está inscrito · {PAYMENT_LABELS[mine.payment_status]}
                               </a>
                             ) : open ? (
                               <Button className="rounded-full" onClick={() => openRegister(ev)}>
@@ -422,16 +450,33 @@ const Events = () => {
               <Label htmlFor="reg-name">Nome completo</Label>
               <Input
                 id="reg-name"
+                autoComplete="name"
+                required
                 value={form.full_name}
                 maxLength={120}
                 onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))}
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="reg-phone">Telemóvel <span className="text-muted-foreground font-normal">(opcional)</span></Label>
+              <Label htmlFor="reg-email">Email</Label>
+              <Input
+                id="reg-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={form.email}
+                maxLength={254}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="reg-phone">Telemóvel</Label>
               <Input
                 id="reg-phone"
                 type="tel"
+                autoComplete="tel"
+                required
+                placeholder="9XX XXX XXX"
                 value={form.phone}
                 maxLength={30}
                 onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
@@ -449,7 +494,9 @@ const Events = () => {
             </div>
             {registering && (
               <p className="text-xs text-muted-foreground rounded-xl bg-muted/60 px-3 py-2.5">
-                Depois de se inscrever, envie o comprovativo de pagamento nesta página.
+                {registering.pay_on_day
+                  ? "Pode pagar antes (e enviar o comprovativo nesta página) ou pagar no dia."
+                  : "Depois de se inscrever, envie o comprovativo de pagamento nesta página."}{" "}
                 Pode cancelar a inscrição até {fmtShort(cancelDeadline(registering).toISOString())} (24 horas antes do evento).
               </p>
             )}

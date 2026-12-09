@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 
 export type EventStatus = "draft" | "published" | "cancelled";
-export type RegistrationStatus = "pending_payment" | "proof_submitted" | "confirmed" | "rejected";
+export type PaymentStatus = "unpaid" | "proof_submitted" | "paid" | "proof_rejected";
 
 export type EventItem = {
   id: string;
@@ -15,6 +15,7 @@ export type EventItem = {
   capacity: number | null;
   registration_deadline: string | null;
   image_url: string | null;
+  pay_on_day: boolean;
   status: EventStatus;
   seats_taken: number;
 };
@@ -24,27 +25,36 @@ export type Registration = {
   event_id: string;
   user_id: string;
   full_name: string;
-  phone: string | null;
+  email: string;
+  phone: string;
   notes: string | null;
-  status: RegistrationStatus;
+  payment_status: PaymentStatus;
   proof_path: string | null;
   proof_uploaded_at: string | null;
   rejection_reason: string | null;
   created_at: string;
 };
 
-export const REGISTRATION_LABELS: Record<RegistrationStatus, string> = {
-  pending_payment: "Aguarda pagamento",
+export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
+  unpaid: "Por pagar",
   proof_submitted: "Comprovativo enviado",
-  confirmed: "Confirmada",
-  rejected: "Recusada",
+  paid: "Pago",
+  proof_rejected: "Comprovativo recusado",
 };
 
-export const REGISTRATION_CLASSES: Record<RegistrationStatus, string> = {
-  pending_payment: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300",
+export const PAYMENT_CLASSES: Record<PaymentStatus, string> = {
+  unpaid: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300",
   proof_submitted: "bg-primary/10 text-primary",
-  confirmed: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-  rejected: "bg-destructive/10 text-destructive",
+  paid: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
+  proof_rejected: "bg-destructive/10 text-destructive",
+};
+
+export const REGISTERED_BADGE = "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400";
+
+export const isValidEmail = (v: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim());
+export const isValidPhone = (v: string) => {
+  const digits = v.replace(/\D/g, "");
+  return digits.length >= 9 && digits.length <= 15;
 };
 
 export const PROOF_MAX_BYTES = 5 * 1024 * 1024;

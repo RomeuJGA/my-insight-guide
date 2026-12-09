@@ -16,6 +16,7 @@ CREATE TABLE public.events (
   capacity              INTEGER     CHECK (capacity IS NULL OR capacity > 0),
   registration_deadline TIMESTAMPTZ,
   image_url             TEXT,
+  pay_on_day            BOOLEAN     NOT NULL DEFAULT true,
   status                TEXT        NOT NULL DEFAULT 'draft'
                           CHECK (status IN ('draft', 'published', 'cancelled')),
   created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -36,7 +37,7 @@ CREATE POLICY "Admins manage events"
   USING (public.has_role(auth.uid(), 'admin'))
   WITH CHECK (public.has_role(auth.uid(), 'admin'));
 
--- Informação reservada (link online, morada exacta...): só para inscrições confirmadas.
+-- Informação reservada (link online, morada exacta...): só para inscritos.
 CREATE TABLE public.event_private_info (
   event_id   UUID PRIMARY KEY REFERENCES public.events(id) ON DELETE CASCADE,
   info       TEXT NOT NULL DEFAULT '',
@@ -56,10 +57,13 @@ CREATE TABLE public.event_registrations (
   event_id          UUID        NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
   user_id           UUID        NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   full_name         TEXT        NOT NULL CHECK (length(trim(full_name)) BETWEEN 2 AND 120),
-  phone             TEXT        CHECK (phone IS NULL OR length(phone) <= 30),
+  email             TEXT        NOT NULL CHECK (email ~* '^[^@\s]+@[^@\s]+\.[^@\s]+$' AND length(email) <= 254),
+  phone             TEXT        NOT NULL CHECK (length(regexp_replace(phone, '\D', '', 'g')) BETWEEN 9 AND 15
+                                              AND length(phone) <= 30),
   notes             TEXT        CHECK (notes IS NULL OR length(notes) <= 1000),
-  status            TEXT        NOT NULL DEFAULT 'pending_payment'
-                      CHECK (status IN ('pending_payment', 'proof_submitted', 'confirmed', 'rejected')),
+  -- A pessoa fica inscrita logo; o pagamento é seguido à parte (pode pagar no dia).
+  payment_status    TEXT        NOT NULL DEFAULT 'unpaid'
+                      CHECK (payment_status IN ('unpaid', 'proof_submitted', 'paid', 'proof_rejected')),
   proof_path        TEXT,
   proof_uploaded_at TIMESTAMPTZ,
   rejection_reason  TEXT,
@@ -83,13 +87,12 @@ CREATE POLICY "Admins manage registrations"
   USING (public.has_role(auth.uid(), 'admin'))
   WITH CHECK (public.has_role(auth.uid(), 'admin'));
 
-CREATE POLICY "Confirmed attendees read event private info"
+CREATE POLICY "Registered attendees read event private info"
   ON public.event_private_info FOR SELECT TO authenticated
   USING (EXISTS (
     SELECT 1 FROM public.event_registrations r
     WHERE r.event_id = event_private_info.event_id
       AND r.user_id = auth.uid()
-      AND r.status = 'confirmed'
   ));
 
 -- updated_at automático (public.touch_updated_at já existe desde 27/04/2026)
@@ -102,18 +105,19 @@ CREATE TRIGGER event_private_info_touch BEFORE UPDATE ON public.event_private_in
 
 -- ---------- Funções ----------
 
--- Eventos visíveis com o número de lugares ocupados (as inscrições recusadas não contam).
+-- Eventos visíveis com o número de lugares ocupados.
 CREATE OR REPLACE FUNCTION public.list_events()
 RETURNS TABLE (
   id UUID, title TEXT, description TEXT, starts_at TIMESTAMPTZ, ends_at TIMESTAMPTZ,
   location TEXT, price_eur NUMERIC, payment_instructions TEXT, capacity INTEGER,
-  registration_deadline TIMESTAMPTZ, image_url TEXT, status TEXT, seats_taken INTEGER
+  registration_deadline TIMESTAMPTZ, image_url TEXT, pay_on_day BOOLEAN, status TEXT,
+  seats_taken INTEGER
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.price_eur,
-         e.payment_instructions, e.capacity, e.registration_deadline, e.image_url, e.status,
-         (SELECT count(*)::int FROM public.event_registrations r
-           WHERE r.event_id = e.id AND r.status <> 'rejected') AS seats_taken
+         e.payment_instructions, e.capacity, e.registration_deadline, e.image_url, e.pay_on_day,
+         e.status,
+         (SELECT count(*)::int FROM public.event_registrations r WHERE r.event_id = e.id) AS seats_taken
   FROM public.events e
   WHERE auth.uid() IS NOT NULL
     AND (e.status IN ('published', 'cancelled') OR public.has_role(auth.uid(), 'admin'))
@@ -121,7 +125,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION public.register_for_event(
-  _event_id UUID, _full_name TEXT, _phone TEXT DEFAULT NULL, _notes TEXT DEFAULT NULL
+  _event_id UUID, _full_name TEXT, _email TEXT, _phone TEXT, _notes TEXT DEFAULT NULL
 )
 RETURNS UUID
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
@@ -133,6 +137,15 @@ DECLARE
 BEGIN
   IF _uid IS NULL THEN
     RAISE EXCEPTION 'Tem de iniciar sessão para se inscrever.';
+  END IF;
+  IF length(trim(coalesce(_full_name, ''))) < 2 THEN
+    RAISE EXCEPTION 'Indique o seu nome completo.';
+  END IF;
+  IF trim(coalesce(_email, '')) !~* '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
+    RAISE EXCEPTION 'Indique um email válido.';
+  END IF;
+  IF length(regexp_replace(coalesce(_phone, ''), '\D', '', 'g')) NOT BETWEEN 9 AND 15 THEN
+    RAISE EXCEPTION 'Indique um número de telemóvel válido.';
   END IF;
 
   -- Bloqueia o evento para que duas inscrições simultâneas não ultrapassem as vagas.
@@ -149,14 +162,14 @@ BEGIN
   END IF;
   IF _ev.capacity IS NOT NULL THEN
     SELECT count(*) INTO _taken FROM public.event_registrations
-      WHERE event_id = _event_id AND status <> 'rejected';
+      WHERE event_id = _event_id;
     IF _taken >= _ev.capacity THEN
       RAISE EXCEPTION 'Este evento já está esgotado.';
     END IF;
   END IF;
 
-  INSERT INTO public.event_registrations (event_id, user_id, full_name, phone, notes)
-  VALUES (_event_id, _uid, trim(_full_name), NULLIF(trim(_phone), ''), NULLIF(trim(_notes), ''))
+  INSERT INTO public.event_registrations (event_id, user_id, full_name, email, phone, notes)
+  VALUES (_event_id, _uid, trim(_full_name), lower(trim(_email)), trim(_phone), NULLIF(trim(_notes), ''))
   RETURNING id INTO _id;
   RETURN _id;
 END;
@@ -175,8 +188,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Inscrição não encontrada.';
   END IF;
-  IF _reg.status = 'confirmed' THEN
-    RAISE EXCEPTION 'Esta inscrição já está confirmada.';
+  IF _reg.payment_status = 'paid' THEN
+    RAISE EXCEPTION 'O pagamento desta inscrição já está confirmado.';
   END IF;
   IF _path IS NULL OR split_part(_path, '/', 1) <> _uid::text THEN
     RAISE EXCEPTION 'Ficheiro inválido.';
@@ -185,7 +198,7 @@ BEGIN
   UPDATE public.event_registrations
      SET proof_path = _path,
          proof_uploaded_at = now(),
-         status = 'proof_submitted',
+         payment_status = 'proof_submitted',
          rejection_reason = NULL
    WHERE id = _registration_id;
 END;
@@ -218,11 +231,11 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.list_events() FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.register_for_event(UUID, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.register_for_event(UUID, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.submit_payment_proof(UUID, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.cancel_registration(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.list_events() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.register_for_event(UUID, TEXT, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.register_for_event(UUID, TEXT, TEXT, TEXT, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_payment_proof(UUID, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.cancel_registration(UUID) TO authenticated;
 

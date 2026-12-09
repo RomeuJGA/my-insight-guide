@@ -66,7 +66,7 @@ const Privacy = () => (
             </tr>
             <tr>
               <td className={cellCls}><strong>Inscrições em eventos</strong></td>
-              <td className={cellCls}>Nome, telemóvel (opcional), observações, estado da inscrição e comprovativo de pagamento enviado (ficheiro PDF ou imagem, que pode conter nome, data, montante e dados da conta de origem)</td>
+              <td className={cellCls}>Nome, email, telemóvel, observações (opcional), estado do pagamento e, se enviado, comprovativo de pagamento (ficheiro PDF ou imagem, que pode conter nome, data, montante e dados da conta de origem)</td>
               <td className={cellCls}>Fornecidos pelo utilizador ao inscrever-se num evento</td>
             </tr>
             <tr>

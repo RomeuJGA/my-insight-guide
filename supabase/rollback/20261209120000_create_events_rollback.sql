@@ -10,7 +10,7 @@ DELETE FROM storage.buckets WHERE id IN ('event-proofs', 'event-images');
 
 DROP FUNCTION IF EXISTS public.cancel_registration(UUID);
 DROP FUNCTION IF EXISTS public.submit_payment_proof(UUID, TEXT);
-DROP FUNCTION IF EXISTS public.register_for_event(UUID, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.register_for_event(UUID, TEXT, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.list_events();
 
 DROP TABLE IF EXISTS public.event_private_info;
