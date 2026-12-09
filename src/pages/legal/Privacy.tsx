@@ -65,6 +65,11 @@ const Privacy = () => (
               <td className={cellCls}>Gerados pelo processo de compra</td>
             </tr>
             <tr>
+              <td className={cellCls}><strong>Inscrições em eventos</strong></td>
+              <td className={cellCls}>Nome, telemóvel (opcional), observações, estado da inscrição e comprovativo de pagamento enviado (ficheiro PDF ou imagem, que pode conter nome, data, montante e dados da conta de origem)</td>
+              <td className={cellCls}>Fornecidos pelo utilizador ao inscrever-se num evento</td>
+            </tr>
+            <tr>
               <td className={cellCls}><strong>Dados de navegação</strong></td>
               <td className={cellCls}>Variante A/B armazenada em localStorage; eventos de analytics internos (tipo de evento, timestamp, metadados de interação)</td>
               <td className={cellCls}>Gerados automaticamente</td>
@@ -142,6 +147,10 @@ const Privacy = () => (
             <tr>
               <td className={cellCls}>Registos de pagamento e transações</td>
               <td className={cellCls}>10 anos (obrigação legal fiscal — artigo 123.º do CIRC)</td>
+            </tr>
+            <tr>
+              <td className={cellCls}>Inscrições em eventos e comprovativos de pagamento</td>
+              <td className={cellCls}>Apagados quando o utilizador cancela a inscrição; caso contrário, até 12 meses após a data do evento</td>
             </tr>
             <tr>
               <td className={cellCls}>Logs de infraestrutura (IPs, logs)</td>

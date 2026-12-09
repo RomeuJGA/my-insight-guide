@@ -3,7 +3,7 @@ import { Link, Navigate } from "react-router-dom";
 import {
   AlertTriangle, Loader2,
   ShoppingCart, Package, Ticket, Users, Coins, BarChart2,
-  Star, ArrowLeft, MessageSquare, Mail,
+  Star, ArrowLeft, MessageSquare, Mail, CalendarDays,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
@@ -16,6 +16,7 @@ import AdminTestimonials from "@/components/AdminTestimonials";
 import AdminOrders from "@/components/AdminOrders";
 import AdminMessages from "@/components/AdminMessages";
 import AdminContacts from "@/components/AdminContacts";
+import AdminEvents from "@/components/AdminEvents";
 import Footer from "@/components/Footer";
 
 const Admin = () => {
@@ -25,6 +26,7 @@ const Admin = () => {
 
   const sections = [
     { id: "encomendas",   label: "Encomendas",   Icon: ShoppingCart },
+    { id: "eventos",      label: "Eventos",       Icon: CalendarDays },
     { id: "utilizadores", label: "Utilizadores",  Icon: Users },
     { id: "creditos",     label: "Créditos",      Icon: Coins },
     { id: "packs",        label: "Packs",         Icon: Package },
@@ -142,6 +144,7 @@ const Admin = () => {
           {active === "testemunhos"  && <AdminTestimonials />}
           {active === "mensagens"    && <AdminMessages />}
           {active === "contactos"    && <AdminContacts />}
+          {active === "eventos"      && <AdminEvents />}
         </main>
       </div>
     </div>
