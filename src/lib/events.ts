@@ -43,6 +43,8 @@ export type EventOption = {
   active: boolean;
   sort_order: number;
   part_ids: string[];
+  /** Preço especial: só para quem está inscrito no evento desta série no mesmo mês. */
+  requires_series_id: string | null;
 };
 
 export type Registration = {
@@ -102,15 +104,17 @@ export type EventsData = {
   options: EventOption[];
   seats: Record<string, number>; // part_id -> lugares ocupados
   hasInfo: Record<string, boolean>; // part_id -> tem informação reservada
+  qualified: Set<string>; // opções de preço especial a que a pessoa tem direito
 };
 
 /** Carrega eventos, partes, opções e lugares ocupados (as regras de acesso filtram o que cada um vê). */
 export async function loadEventsData(): Promise<EventsData> {
-  const [ev, pt, op, st] = await Promise.all([
+  const [ev, pt, op, st, ql] = await Promise.all([
     supabase.from("events" as never).select("*").order("starts_at", { ascending: true }),
     supabase.from("event_parts" as never).select("*").order("sort_order").order("starts_at"),
     supabase.from("event_options" as never).select("*, event_option_parts(part_id)").order("sort_order"),
     supabase.rpc("event_part_seats" as never),
+    supabase.rpc("my_qualified_options" as never),
   ]);
   const err = ev.error || pt.error || op.error || st.error;
   if (err) throw err;
@@ -132,7 +136,28 @@ export async function loadEventsData(): Promise<EventsData> {
     })),
     seats,
     hasInfo,
+    // Sem sessão (ou erro) fica vazio: as opções de preço especial não aparecem.
+    qualified: new Set(
+      ((ql.data ?? []) as unknown as (string | Record<string, string>)[])
+        .map((x) => (typeof x === "string" ? x : x?.my_qualified_options))
+        .filter(Boolean),
+    ),
   };
+}
+
+/** Mês (hora de Lisboa) de uma data, no formato AAAA-MM. */
+export const lisbonMonth = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-CA", { timeZone: "Europe/Lisbon", year: "numeric", month: "2-digit" });
+
+/**
+ * Opções que a pessoa pode escolher: as de preço especial só para quem tem direito; quem tem direito
+ * deixa de ver a opção normal com as mesmas partes (vê só a mais barata).
+ */
+export function visibleOptions(opts: EventOption[], qualified: Set<string>): EventOption[] {
+  const allowed = opts.filter((o) => !o.requires_series_id || qualified.has(o.id));
+  const key = (o: EventOption) => [...o.part_ids].sort().join(",");
+  const special = new Set(allowed.filter((o) => o.requires_series_id).map(key));
+  return allowed.filter((o) => o.requires_series_id || !special.has(key(o)));
 }
 
 // ---------- Etiquetas ----------

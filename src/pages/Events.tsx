@@ -25,7 +25,7 @@ import {
 import {
   type EventItem, type EventPart, type Registration, type EventsData, type Subscription,
   PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
-  loadEventsData, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
+  loadEventsData, visibleOptions, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
   optionParts, optionAvailable, changeDeadline, canChange, partSeatsLeft,
   isValidEmail, isValidPhone, errorText, validateProofFile, uploadProof, openProof, sendEventEmail,
 } from "@/lib/events";
@@ -33,7 +33,7 @@ import { Switch } from "@/components/ui/switch";
 
 type PrivateInfo = { part_id: string; info: string };
 
-const EMPTY: EventsData = { events: [], parts: [], options: [], seats: {}, hasInfo: {} };
+const EMPTY: EventsData = { events: [], parts: [], options: [], seats: {}, hasInfo: {}, qualified: new Set() };
 
 /** Torna os links do texto clicáveis (ex.: link Zoom). */
 const Linkify = ({ text }: { text: string }) => (
@@ -141,7 +141,7 @@ const Events = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, authLoading, navigate, load]);
 
-  const { events, parts, options, seats, hasInfo } = data;
+  const { events, parts, options, seats, hasInfo, qualified } = data;
   const eventById = useMemo(() => Object.fromEntries(events.map((e) => [e.id, e])), [events]);
   const partsById = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p])), [parts]);
   const optionById = useMemo(() => Object.fromEntries(options.map((o) => [o.id, o])), [options]);
@@ -149,8 +149,8 @@ const Events = () => {
 
   const partsOf = useCallback((eventId: string) => parts.filter((p) => p.event_id === eventId), [parts]);
   const activeOptionsOf = useCallback(
-    (eventId: string) => options.filter((o) => o.event_id === eventId && o.active),
-    [options],
+    (eventId: string) => visibleOptions(options.filter((o) => o.event_id === eventId && o.active), qualified),
+    [options, qualified],
   );
 
   /** Fim da última sessão do evento: até lá o evento aparece na lista. */

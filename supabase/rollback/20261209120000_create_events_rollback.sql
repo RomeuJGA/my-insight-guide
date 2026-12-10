@@ -43,3 +43,12 @@ DROP TABLE IF EXISTS public.events;
 -- DROP TABLE IF EXISTS public.event_action_tokens, public.event_renewal_log, public.event_subscriptions;
 -- ALTER TABLE public.event_registrations DROP COLUMN source, DROP COLUMN renewal_status, DROP COLUMN confirmation_sent_at;
 -- ALTER TABLE public.event_options DROP COLUMN series_key;  ALTER TABLE public.events DROP COLUMN series_id;
+
+-- 20261210150000_event_option_requirements.sql (preço especial):
+--   repor as funções register_for_event, change_registration_option, process_event_renewals e
+--   admin_save_event de 20261210130000 e depois:
+--   DROP FUNCTION public.my_qualified_options(); DROP FUNCTION public.option_part_set(UUID);
+--   DROP FUNCTION public.assert_option_requirement(UUID, UUID);
+--   DROP FUNCTION public.user_meets_option_requirement(UUID, UUID);
+--   ALTER TABLE public.event_options DROP COLUMN requires_series_id;
+--   (cópia das funções anteriores: backups/functions-before-prereq-20261210.csv)

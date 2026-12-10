@@ -18,7 +18,7 @@ import {
   type PaymentStatus, type Recurrence, type EventsData,
   PAYMENT_LABELS, PAYMENT_CLASSES, loadEventsData, fmtShort, fmtPrice, errorText, openProof,
   localDate, localTime, toLocalInputSafe, describePartSchedule, endOfMonth, WEEKDAYS_PLURAL,
-  sendEventEmail, runRenewals,
+  sendEventEmail, runRenewals, lisbonMonth,
 } from "@/lib/events";
 
 const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
@@ -57,6 +57,7 @@ type OptionForm = {
   pay_on_day: boolean;
   active: boolean;
   part_ids: string[];
+  requires_series_id: string; // vazio = para todos; senão, preço especial para inscritos nessa série no mesmo mês
   has_registrations: boolean;
 };
 
@@ -82,7 +83,7 @@ const newPart = (name = ""): PartForm => ({
 
 const newOption = (name = "", partIds: string[] = []): OptionForm => ({
   id: uuid(), series_key: "", name, description: "", price_eur: "", pay_on_day: false, active: true, part_ids: partIds,
-  has_registrations: false,
+  requires_series_id: "", has_registrations: false,
 });
 
 const emptyForm = (): FormState => {
@@ -119,7 +120,7 @@ const csvCell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
 const isHttps = (v: string) => /^https:\/\/\S+$/i.test(v.trim());
 
 const AdminEvents = () => {
-  const [data, setData] = useState<EventsData>({ events: [], parts: [], options: [], seats: {}, hasInfo: {} });
+  const [data, setData] = useState<EventsData>({ events: [], parts: [], options: [], seats: {}, hasInfo: {}, qualified: new Set() });
   const [regCounts, setRegCounts] = useState<Record<string, number>>({});
   const [optionRegs, setOptionRegs] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
@@ -178,6 +179,8 @@ const AdminEvents = () => {
   const [regs, setRegs] = useState<Registration[]>([]);
   const [regsLoading, setRegsLoading] = useState(false);
   const [renewers, setRenewers] = useState<Set<string>>(new Set());
+  // user_id -> inscrição no evento que dá direito ao preço especial (mesmo mês)
+  const [prereq, setPrereq] = useState<Record<string, { title: string; status: PaymentStatus }>>({});
   const [busyReg, setBusyReg] = useState<string | null>(null);
   const [filter, setFilter] = useState<PaymentStatus | "all">("all");
   const [partFilter, setPartFilter] = useState<string>("all");
@@ -216,6 +219,15 @@ const AdminEvents = () => {
   const optionById = useMemo(() => Object.fromEntries(options.map((o) => [o.id, o])), [options]);
   const partsOf = (eventId: string) => parts.filter((p) => p.event_id === eventId);
   const optionsOf = (eventId: string) => options.filter((o) => o.event_id === eventId);
+
+  /** Séries de eventos (o título do evento mais recente), para o preço especial das opções. */
+  const seriesChoices = useMemo(() => {
+    const latest: Record<string, EventItem> = {};
+    for (const e of events) {
+      if (!latest[e.series_id] || +new Date(e.starts_at) > +new Date(latest[e.series_id].starts_at)) latest[e.series_id] = e;
+    }
+    return Object.values(latest).sort((a, b) => a.title.localeCompare(b.title, "pt"));
+  }, [events]);
 
   // ---------- Abrir o editor ----------
 
@@ -257,6 +269,7 @@ const AdminEvents = () => {
       pay_on_day: o.pay_on_day,
       active: o.active,
       part_ids: o.part_ids.map((id) => idMap[id]).filter(Boolean),
+      requires_series_id: o.requires_series_id ?? "", // ao duplicar, continua ligado à mesma série
       has_registrations: !duplicate && optionRegs.has(o.id),
     }));
     const simple = partsForm.length === 1 && optionsForm.length === 1 && partsForm[0].recurrence === "none";
@@ -404,6 +417,7 @@ const AdminEvents = () => {
         active: o.active,
         sort_order: i,
         part_ids: partIds,
+        requires_series_id: f.multi ? (o.requires_series_id ?? "") : "",
       });
     }
     if (optionsPayload.length === 0) return toast.error("Crie pelo menos uma opção de inscrição.");
@@ -485,6 +499,22 @@ const AdminEvents = () => {
       .eq("series_id", ev.series_id)
       .eq("active", true);
     setRenewers(new Set(((subs ?? []) as unknown as { user_id: string }[]).map((x) => x.user_id)));
+
+    const reqSeries = new Set(optionsOf(ev.id).map((o) => o.requires_series_id).filter(Boolean));
+    const month = lisbonMonth(ev.starts_at);
+    const prereqEvents = events.filter((e) => reqSeries.has(e.series_id) && e.id !== ev.id && lisbonMonth(e.starts_at) === month);
+    const map: Record<string, { title: string; status: PaymentStatus }> = {};
+    if (prereqEvents.length) {
+      const titles = Object.fromEntries(prereqEvents.map((e) => [e.id, e.title]));
+      const { data: pr } = await supabase
+        .from("event_registrations" as never)
+        .select("user_id, event_id, payment_status")
+        .in("event_id", prereqEvents.map((e) => e.id));
+      for (const x of (pr ?? []) as unknown as { user_id: string; event_id: string; payment_status: PaymentStatus }[]) {
+        map[x.user_id] = { title: titles[x.event_id], status: x.payment_status };
+      }
+    }
+    setPrereq(map);
     setRegsLoading(false);
   };
 
@@ -645,7 +675,7 @@ const AdminEvents = () => {
                         {" · "}
                         <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="hover:text-foreground">{r.phone}</a>
                       </p>
-                      {(r.source === "renewal" || renewers.has(r.user_id)) && (
+                      {(r.source === "renewal" || renewers.has(r.user_id) || prereq[r.user_id]) && (
                         <p className="flex flex-wrap gap-1 mt-1">
                           {r.source === "renewal" && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
@@ -654,6 +684,11 @@ const AdminEvents = () => {
                           )}
                           {renewers.has(r.user_id) && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/10 text-primary">Renova todos os meses</span>
+                          )}
+                          {prereq[r.user_id] && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
+                              Inscrito em «{prereq[r.user_id].title}» · {PAYMENT_LABELS[prereq[r.user_id].status]}
+                            </span>
                           )}
                         </p>
                       )}
@@ -1068,6 +1103,31 @@ const AdminEvents = () => {
                     </div>
                     <Input placeholder="Descrição curta (opcional)" value={o.description}
                       onChange={(e) => setOption(o.id, { description: e.target.value })} />
+                    <div className="space-y-1.5">
+                      <Label htmlFor={`oq-${o.id}`}>Quem pode escolher</Label>
+                      <select
+                        id={`oq-${o.id}`}
+                        value={o.requires_series_id ?? ""}
+                        onChange={(e) => setOption(o.id, { requires_series_id: e.target.value })}
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      >
+                        <option value="">Todos</option>
+                        {seriesChoices
+                          .filter((e) => e.series_id !== form.series_id && e.series_id !== form.id)
+                          .map((e) => (
+                            <option key={e.series_id} value={e.series_id}>Só quem está inscrito em «{e.title}» no mesmo mês</option>
+                          ))}
+                        {o.requires_series_id && !seriesChoices.some((e) => e.series_id === o.requires_series_id) && (
+                          <option value={o.requires_series_id}>Só quem está inscrito noutro evento (já apagado)</option>
+                        )}
+                      </select>
+                      {o.requires_series_id && (
+                        <p className="text-xs text-muted-foreground">
+                          Preço especial. Quem tem direito vê esta opção em vez da opção normal com as mesmas partes.
+                          Crie também a opção normal, para quem não está inscrito.
+                        </p>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
                       <label className="flex items-center gap-2 cursor-pointer">
                         <Switch checked={o.pay_on_day} onCheckedChange={(v) => setOption(o.id, { pay_on_day: v })} />
