@@ -593,31 +593,11 @@ const Events = () => {
                               {evParts.map((p) => <PartLine key={p.id} part={p} seatsLeft={partSeatsLeft(p, seats)} />)}
                             </ul>
 
-                            {single ? (
-                              fmtPrice(single.price_eur) && (
-                                <p className="text-sm mb-5">
-                                  <strong>{fmtPrice(single.price_eur)}</strong>
-                                  {single.pay_on_day && Number(single.price_eur) > 0 && <span className="text-muted-foreground"> · pode pagar no dia</span>}
-                                </p>
-                              )
-                            ) : (
-                              <div className="mb-5">
-                                <p className="text-sm font-medium mb-2">Opções de inscrição</p>
-                                <ul className="divide-y divide-border rounded-xl border border-border">
-                                  {evOptions.map((o) => {
-                                    const avail = optionAvailable(ev, o, partsById, seats);
-                                    return (
-                                      <li key={o.id} className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-sm">
-                                        <span className={avail.ok ? "" : "text-muted-foreground line-through"}>
-                                          {o.name}
-                                          {!avail.ok && <span className="no-underline text-xs ml-2">({avail.reason})</span>}
-                                        </span>
-                                        <span className="font-medium tabular-nums whitespace-nowrap">{fmtPrice(o.price_eur) ?? ""}</span>
-                                      </li>
-                                    );
-                                  })}
-                                </ul>
-                              </div>
+                            {single && fmtPrice(single.price_eur) && (
+                              <p className="text-sm mb-5">
+                                <strong>{fmtPrice(single.price_eur)}</strong>
+                                {single.pay_on_day && Number(single.price_eur) > 0 && <span className="text-muted-foreground"> · pode pagar no dia</span>}
+                              </p>
                             )}
 
                             {mine ? (

@@ -26,6 +26,20 @@ Deno.serve(async (req) => {
     const to = String(body.to ?? "");
     const kinds = (Array.isArray(body.kinds) ? body.kinds : ["registration"]) as MailKind[];
 
+    // Teste com uma inscrição real (ex.: evento de teste em rascunho): cria o código do link.
+    if (body.registration_id) {
+      const ctx = await loadRegistrationContext(admin, String(body.registration_id));
+      if (!ctx) return jsonResponse({ error: "Inscrição não encontrada." }, 404);
+      const { data: tok } = await admin.from("event_action_tokens")
+        .upsert({ registration_id: ctx.reg.id }, { onConflict: "registration_id" }).select("token").single();
+      const results: Record<string, boolean> = {};
+      for (const k of kinds) {
+        const { subject, html } = buildEmail(k, ctx, appUrl(), tok?.token);
+        results[k] = await sendMail(to || ctx.reg.email, `[TESTE] ${subject}`, html);
+      }
+      return jsonResponse({ ok: true, results });
+    }
+
     const { data: ev } = await admin.from("events").select("id, title, payment_instructions, image_url")
       .eq("status", "published").order("starts_at", { ascending: false }).limit(1).maybeSingle();
     if (!ev) return jsonResponse({ error: "Não há eventos publicados para o exemplo." }, 400);
