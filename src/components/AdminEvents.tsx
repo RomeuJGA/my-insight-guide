@@ -587,6 +587,46 @@ const AdminEvents = () => {
 
           <div className="grid gap-4 sm:grid-cols-6">
             <div className="sm:col-span-6 space-y-1.5">
+              <Label>Foto de capa</Label>
+              {form.image_url ? (
+                <div className="relative rounded-xl overflow-hidden border border-border">
+                  <img src={form.image_url} alt="" className="w-full h-44 object-cover" />
+                  <div className="absolute bottom-2 right-2 flex gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-background/90 backdrop-blur border border-border hover:bg-background cursor-pointer">
+                      {uploadingImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
+                      Trocar
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="text-xs font-medium px-3 py-1.5 rounded-full bg-background/90 backdrop-blur border border-border hover:text-destructive"
+                      onClick={() => set("image_url", "")}
+                    >
+                      Remover
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <label className="flex flex-col items-center justify-center gap-2 h-32 rounded-xl border-2 border-dashed border-border hover:border-primary/50 hover:bg-muted/40 cursor-pointer text-sm text-muted-foreground transition-smooth">
+                  {uploadingImage ? <Loader2 className="w-5 h-5 animate-spin" /> : <ImagePlus className="w-5 h-5" />}
+                  {uploadingImage ? "A enviar..." : "Escolher foto de capa (JPG, PNG ou WEBP, até 5 MB)"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }}
+                  />
+                </label>
+              )}
+              <p className="text-xs text-muted-foreground">Fica melhor uma foto horizontal (por exemplo 1600 x 900).</p>
+            </div>
+
+            <div className="sm:col-span-6 space-y-1.5">
               <Label htmlFor="ev-title">Título *</Label>
               <Input id="ev-title" value={form.title} onChange={(e) => set("title", e.target.value)} />
             </div>
@@ -683,27 +723,6 @@ const AdminEvents = () => {
                 value={form.private_info}
                 onChange={(e) => set("private_info", e.target.value)}
               />
-            </div>
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label>Imagem</Label>
-              <div className="flex items-center gap-3">
-                {form.image_url && <img src={form.image_url} alt="" className="h-16 w-28 object-cover rounded-lg border" />}
-                <label className="inline-flex items-center gap-1.5 text-sm px-3 py-2 rounded-full border border-border hover:bg-muted cursor-pointer">
-                  {uploadingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4" />}
-                  {form.image_url ? "Trocar imagem" : "Enviar imagem"}
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }}
-                  />
-                </label>
-                {form.image_url && (
-                  <button type="button" className="text-sm text-muted-foreground hover:text-destructive" onClick={() => set("image_url", "")}>
-                    Remover
-                  </button>
-                )}
-              </div>
             </div>
           </div>
 
