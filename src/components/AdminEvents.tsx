@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CalendarDays, Plus, Pencil, Users, Loader2, ArrowLeft, FileText, Check, X,
-  Download, Trash2, ImagePlus, Eye, EyeOff, Ban, Copy, Undo2, ChevronUp, ChevronDown, Layers,
+  Download, Trash2, ImagePlus, Eye, EyeOff, Ban, Copy, Undo2, ChevronUp, ChevronDown, Layers, Mail,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -130,6 +130,10 @@ const AdminEvents = () => {
   const [editingStatus, setEditingStatus] = useState<EventStatus>("draft");
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  /** Ao publicar: avisar por email as pessoas com acesso aos eventos. */
+  const [notify, setNotify] = useState(true);
+  const [announced, setAnnounced] = useState<Record<string, { sent_at: string; sent_count: number }>>({});
+  const [announcing, setAnnouncing] = useState<string | null>(null);
   const [pendingDraft, setPendingDraft] = useState<Draft | null>(() => readDraft());
 
   // Guarda o formulário a cada alteração enquanto o editor está aberto.
@@ -191,11 +195,14 @@ const AdminEvents = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [d, r] = await Promise.all([
+      const [d, r, a] = await Promise.all([
         loadEventsData(),
         supabase.from("event_registrations" as never).select("event_id, option_id"),
+        supabase.from("event_announcements" as never).select("event_id, sent_at, sent_count"),
       ]);
       if (r.error) throw r.error;
+      setAnnounced(Object.fromEntries(((a.data ?? []) as unknown as { event_id: string; sent_at: string; sent_count: number }[])
+        .map((x) => [x.event_id, { sent_at: x.sent_at, sent_count: x.sent_count }])));
       const counts: Record<string, number> = {};
       const withRegs = new Set<string>();
       for (const row of (r.data ?? []) as unknown as { event_id: string; option_id: string }[]) {
@@ -299,6 +306,7 @@ const AdminEvents = () => {
     }
     setForm(f);
     setEditingStatus("draft");
+    setNotify(true);
     setEditor("new");
   };
 
@@ -306,6 +314,7 @@ const AdminEvents = () => {
     if (!okToReplaceDraft()) return;
     setForm(await formFromEvent(ev, false));
     setEditingStatus(ev.status);
+    setNotify(true);
     setEditor("edit");
   };
 
@@ -313,6 +322,7 @@ const AdminEvents = () => {
     if (!okToReplaceDraft()) return;
     setForm(await formFromEvent(ev, true));
     setEditingStatus("draft");
+    setNotify(true);
     setEditor("duplicate");
   };
 
@@ -428,7 +438,7 @@ const AdminEvents = () => {
     }
 
     setSaving(true);
-    const { error } = await supabase.rpc("admin_save_event" as never, {
+    const { data: savedId, error } = await supabase.rpc("admin_save_event" as never, {
       _event: {
         id: f.id,
         series_id: f.series_id,
@@ -446,6 +456,10 @@ const AdminEvents = () => {
     if (error) return toast.error(errorText(error));
     toast.success(status === "published" ? "Evento publicado." : "Evento guardado.");
     if (status === "published") void announceRenewals();
+    // Aviso só quando o evento passa a publicado (não ao guardar alterações de um já publicado).
+    if (status === "published" && editingStatus !== "published" && notify && savedId) {
+      void announceEvent(String(savedId));
+    }
     setEditor(null);
     clearDraft();
     setPendingDraft(null);
@@ -462,11 +476,39 @@ const AdminEvents = () => {
     }
   };
 
+  /** Envia o aviso de novo evento por email (uma vez por evento, salvo reenvio). */
+  const announceEvent = async (eventId: string, resend = false) => {
+    setAnnouncing(eventId);
+    try {
+      const { data, error } = await supabase.functions.invoke("event-announce", { body: { event_id: eventId, resend } });
+      if (error) {
+        let msg = "Não foi possível enviar o aviso.";
+        try {
+          const body = await (error as { context?: Response }).context?.json();
+          if (body?.error) msg = body.error;
+        } catch { /* manter a mensagem genérica */ }
+        toast.error(msg);
+      } else if (data?.skipped) {
+        toast.info("O aviso deste evento já tinha sido enviado.");
+      } else {
+        const n = data?.sent ?? 0;
+        toast.success(n === 0 ? "Aviso: não havia ninguém para avisar." : `Aviso enviado a ${n} ${n === 1 ? "pessoa" : "pessoas"}.`);
+      }
+    } catch {
+      toast.error("Não foi possível enviar o aviso.");
+    }
+    setAnnouncing(null);
+    load();
+  };
+
   const setStatus = async (ev: EventItem, status: EventStatus) => {
+    const askNotify = status === "published" && !announced[ev.id] && new Date(ev.starts_at).getTime() > Date.now();
+    const doNotify = askNotify && window.confirm(`Avisar por email as pessoas com acesso aos eventos de que "${ev.title}" está disponível?`);
     const { error } = await supabase.from("events" as never).update({ status } as never).eq("id", ev.id);
     if (error) return toast.error(errorText(error));
     toast.success(`Evento ${EVENT_STATUS_LABELS[status].toLowerCase()}.`);
     if (status === "published") void announceRenewals();
+    if (doNotify) void announceEvent(ev.id);
     load();
   };
 
@@ -914,6 +956,12 @@ const AdminEvents = () => {
                       {nOpt > 1 && ` · ${nOpt} opções`}
                       {` · ${n} ${n === 1 ? "inscrito" : "inscritos"}`}
                     </p>
+                    {announced[ev.id] && (
+                      <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
+                        <Mail className="w-3 h-3" />
+                        Aviso enviado a {announced[ev.id].sent_count} {announced[ev.id].sent_count === 1 ? "pessoa" : "pessoas"} · {fmtShort(announced[ev.id].sent_at)}
+                      </p>
+                    )}
                   </div>
                   <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${EVENT_STATUS_CLASSES[ev.status]}`}>
                     {EVENT_STATUS_LABELS[ev.status]}
@@ -939,6 +987,16 @@ const AdminEvents = () => {
                       <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => setStatus(ev, "draft")}>
                         <EyeOff className="w-3.5 h-3.5" /> Ocultar
                       </Button>
+                      {!past && (
+                        <Button size="sm" variant="outline" className="rounded-full h-8" disabled={announcing === ev.id}
+                          onClick={() => window.confirm(announced[ev.id]
+                            ? `Reenviar o aviso de "${ev.title}"? Quem já o recebeu volta a recebê-lo.`
+                            : `Avisar por email as pessoas com acesso aos eventos de que "${ev.title}" está disponível?`)
+                            && announceEvent(ev.id, !!announced[ev.id])}>
+                          {announcing === ev.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                          {announced[ev.id] ? "Reenviar aviso" : "Avisar por email"}
+                        </Button>
+                      )}
                       <Button size="sm" variant="ghost" className="rounded-full h-8 text-destructive hover:text-destructive"
                         onClick={() => window.confirm(`Cancelar "${ev.title}"? Os inscritos vão ver o evento como cancelado.`) && setStatus(ev, "cancelled")}>
                         <Ban className="w-3.5 h-3.5" /> Cancelar evento
@@ -1183,6 +1241,17 @@ const AdminEvents = () => {
             </div>
           </div>
 
+          {!(editor === "edit" && editingStatus !== "draft") && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-border px-4 py-3 cursor-pointer">
+              <input type="checkbox" className="mt-1" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+              <span className="text-sm">
+                Avisar por email as pessoas com acesso aos eventos
+                <span className="block text-xs text-muted-foreground">
+                  Só ao publicar, uma vez. Não recebem quem já está inscrito, quem tem renovação automática neste evento e quem pediu para não receber avisos.
+                </span>
+              </span>
+            </label>
+          )}
           <DialogFooter className="gap-2 sm:gap-2">
             <Button
               variant="ghost"

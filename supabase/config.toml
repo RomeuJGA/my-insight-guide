@@ -47,3 +47,9 @@ verify_jwt = false
 
 [functions.event-reminders]
 verify_jwt = false
+
+[functions.event-announce]
+verify_jwt = false
+
+[functions.event-mail-prefs]
+verify_jwt = false

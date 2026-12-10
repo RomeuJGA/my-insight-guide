@@ -113,7 +113,7 @@ const button = (href: string, label: string, primary = true) =>
 
 const DEFAULT_FOOTER = "Recebeu este email porque se inscreveu num evento em";
 
-function layout(appUrl: string, title: string, intro: string, body: string, footer = DEFAULT_FOOTER) {
+function layout(appUrl: string, title: string, intro: string, body: string, footer = DEFAULT_FOOTER, footerExtra = "") {
   return `<!DOCTYPE html>
 <html lang="pt"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f7f5f0;font-family:Georgia,serif;">
@@ -128,7 +128,7 @@ function layout(appUrl: string, title: string, intro: string, body: string, foot
         ${body}
       </td></tr>
       <tr><td style="padding:20px 40px 28px;border-top:1px solid #eee;font-family:Arial,sans-serif;font-size:12px;color:#999;line-height:1.6;">
-        ${esc(footer)} <a href="${appUrl}" style="color:#999;">umavatar.pt</a>.
+        ${esc(footer)} <a href="${appUrl}" style="color:#999;">umavatar.pt</a>.${footerExtra}
       </td></tr>
     </table>
   </td></tr></table>
@@ -296,4 +296,102 @@ export function buildAccessApprovedEmail(name: string | null, appUrl: string) {
     "Recebeu este email porque tem uma conta em",
   );
   return { subject, html };
+}
+
+// ---------- Aviso de novo evento ----------
+
+export type AnnouncementData = {
+  event: { id: string; title: string; description: string | null; image_url: string | null };
+  parts: Part[];
+  options: { name: string; price_eur: number | null }[];
+};
+
+/** Carrega o evento, as actividades e as opções activas para o aviso. */
+export async function loadAnnouncementData(admin: SupabaseClient, eventId: string): Promise<AnnouncementData | null> {
+  const { data: event } = await admin.from("events").select("id, title, description, image_url, status, starts_at")
+    .eq("id", eventId).maybeSingle();
+  if (!event) return null;
+  const [{ data: parts }, { data: options }] = await Promise.all([
+    admin.from("event_parts").select("*").eq("event_id", eventId).order("sort_order").order("starts_at"),
+    admin.from("event_options").select("name, price_eur").eq("event_id", eventId).eq("active", true).order("sort_order"),
+  ]);
+  return { event, parts: (parts ?? []) as Part[], options: options ?? [] };
+}
+
+/** Email "novo evento disponível" para uma pessoa. */
+export function buildAnnouncementEmail(d: AnnouncementData, name: string | null, appUrl: string, unsubscribeUrl: string) {
+  const first = (name ?? "").trim().split(/\s+/)[0];
+  const desc = (d.event.description ?? "").trim();
+  const short = desc.length > 420 ? `${desc.slice(0, 420).replace(/\s+\S*$/, "")}...` : desc;
+
+  const schedules = d.parts.map((p) => describeSchedule(p));
+  const shared = schedules.length > 1 && schedules.every((s) => s === schedules[0]) ? schedules[0] : null;
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const multi = d.parts.length > 1;
+  const partsHtml = d.parts.map((p, i) => `
+    <tr><td style="padding:8px 0;${multi ? "border-top:1px solid #e4dfd3;" : ""}font-family:Arial,sans-serif;font-size:14px;color:#333;line-height:1.5;">
+      ${multi ? `<strong>${esc(p.name)}</strong><br>` : ""}
+      ${shared ? "" : `<span style="color:#555;">${esc(cap(schedules[i]))}</span>`}
+      ${p.location ? `${shared ? "" : "<br>"}<span style="color:#666;">${esc(p.location)}</span>` : ""}
+    </td></tr>`).join("");
+  const optionsHtml = d.options.length > 1 || (d.options[0] && money(d.options[0].price_eur))
+    ? `<p style="margin:18px 0 8px;font-family:Arial,sans-serif;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#888;">${d.options.length > 1 ? "Opções" : "Valor"}</p>
+       <table width="100%" cellpadding="0" cellspacing="0">${d.options.map((o) => `
+         <tr><td style="padding:4px 0;font-family:Arial,sans-serif;font-size:14px;color:#333;">${d.options.length > 1 ? esc(o.name) : "Inscrição"}</td>
+             <td align="right" style="padding:4px 0;font-family:Arial,sans-serif;font-size:14px;color:#1a1a1a;white-space:nowrap;"><strong>${money(o.price_eur) ?? ""}</strong></td></tr>`).join("")}
+       </table>`
+    : "";
+
+  const box = `
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f0ede6;border-radius:12px;margin-bottom:24px;"><tr><td style="padding:22px 26px;">
+    <p style="margin:0 0 12px;font-size:20px;color:#1a1a1a;">${esc(d.event.title)}</p>
+    ${shared ? `<p style="margin:0 0 6px;font-family:Arial,sans-serif;font-size:14px;color:#555;">${esc(cap(shared))}</p>` : ""}
+    <table width="100%" cellpadding="0" cellspacing="0">${partsHtml}</table>
+    ${optionsHtml}
+  </td></tr></table>`;
+
+  const image = d.event.image_url
+    ? `<img src="${esc(d.event.image_url)}" alt="" width="480" style="display:block;width:100%;max-width:480px;height:auto;border-radius:12px;margin:0 0 22px;" />`
+    : "";
+  const about = short
+    ? `<p style="margin:0 0 22px;font-family:Arial,sans-serif;font-size:14px;color:#444;line-height:1.7;">${nl2br(short)}</p>`
+    : "";
+
+  const subject = `Novo evento: ${d.event.title}`;
+  const html = layout(
+    appUrl,
+    "Novo evento disponível",
+    `${first ? `Olá ${esc(first)}, já` : "Já"} pode inscrever-se em «${esc(d.event.title)}».`,
+    image + about + box + `<p style="margin:0;">${button(`${appUrl}/eventos`, "Ver e inscrever-me")}</p>`,
+    "Recebeu este email porque tem acesso aos eventos em",
+    `<br><a href="${esc(unsubscribeUrl)}" style="color:#999;">Não quero receber avisos de novos eventos</a>`,
+  );
+  return { subject, html };
+}
+
+/** Envia vários emails de uma vez (Resend, até 100 por pedido). Devolve quantos foram aceites. */
+export async function sendMailBatch(items: { to: string; subject: string; html: string; unsubscribeUrl?: string }[]): Promise<number> {
+  const key = Deno.env.get("RESEND_API_KEY");
+  if (!key) {
+    console.error("RESEND_API_KEY em falta");
+    return 0;
+  }
+  let ok = 0;
+  for (let i = 0; i < items.length; i += 100) {
+    const chunk = items.slice(i, i + 100);
+    const res = await fetch("https://api.resend.com/emails/batch", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(chunk.map((m) => ({
+        from: "Um Ävatar <noreply@umavatar.pt>",
+        to: [m.to],
+        subject: m.subject,
+        html: m.html,
+        ...(m.unsubscribeUrl ? { headers: { "List-Unsubscribe": `<${m.unsubscribeUrl}>` } } : {}),
+      }))),
+    });
+    if (res.ok) ok += chunk.length;
+    else console.error("Resend batch:", res.status, await res.text());
+  }
+  return ok;
 }

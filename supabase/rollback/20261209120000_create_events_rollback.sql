@@ -60,3 +60,9 @@ DROP TABLE IF EXISTS public.events;
 --   repor register_for_event e process_event_renewals de 20261210150000; depois
 --   DROP FUNCTION public.request_event_access(TEXT, TEXT); DROP FUNCTION public.my_event_access();
 --   DROP FUNCTION public.has_event_access(UUID); DROP TABLE public.event_access;
+
+-- 20261210200000_event_announcements (aviso de novo evento):
+--   DROP FUNCTION IF EXISTS public.event_announcement_recipients(UUID);
+--   DROP TABLE IF EXISTS public.event_mail_prefs;
+--   DROP TABLE IF EXISTS public.event_announcements;
+--   Edge Functions: event-announce, event-mail-prefs

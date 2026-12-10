@@ -38,6 +38,7 @@ const Credits = lazy(() => import("./pages/Credits.tsx"));
 const MyMessages = lazy(() => import("./pages/MyMessages.tsx"));
 const Events = lazy(() => import("./pages/Events.tsx"));
 const Renewal = lazy(() => import("./pages/Renewal.tsx"));
+const MailPrefs = lazy(() => import("./pages/MailPrefs.tsx"));
 const Terms = lazy(() => import("./pages/legal/Terms.tsx"));
 const Privacy = lazy(() => import("./pages/legal/Privacy.tsx"));
 const Refunds = lazy(() => import("./pages/legal/Refunds.tsx"));
@@ -64,6 +65,7 @@ const App = () => (
             <Route path="/my-messages" element={<MyMessages />} />
             <Route path="/eventos" element={<Events />} />
             <Route path="/renovacao/:token" element={<Renewal />} />
+            <Route path="/avisos/:token" element={<MailPrefs />} />
             <Route path="/sobre" element={<About />} />
             <Route path="/contacto" element={<Contact />} />
             <Route path="/legal/termos" element={<Terms />} />
