@@ -10,6 +10,7 @@ export type EventItem = {
   starts_at: string;
   ends_at: string | null;
   location: string | null;
+  maps_url: string | null;
   price_eur: number | null;
   payment_instructions: string | null;
   capacity: number | null;

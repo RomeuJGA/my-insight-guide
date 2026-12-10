@@ -36,6 +36,7 @@ type FormState = {
   start_time: string;  // HH:MM
   end_time: string;    // HH:MM (opcional; se for menor que o início, termina no dia seguinte)
   location: string;
+  maps_url: string;
   price_eur: string;
   pay_on_day: boolean;
   payment_instructions: string;
@@ -46,7 +47,7 @@ type FormState = {
 };
 
 const EMPTY_FORM: FormState = {
-  title: "", description: "", date: "", start_time: "", end_time: "", location: "", price_eur: "",
+  title: "", description: "", date: "", start_time: "", end_time: "", location: "", maps_url: "", price_eur: "",
   pay_on_day: true, payment_instructions: "", capacity: "", registration_deadline: "", image_url: "",
   private_info: "",
 };
@@ -129,6 +130,7 @@ const AdminEvents = () => {
       start_time: localTime(start),
       end_time: end ? localTime(end) : "",
       location: ev.location ?? "",
+      maps_url: ev.maps_url ?? "",
       price_eur: ev.price_eur === null ? "" : String(ev.price_eur),
       pay_on_day: ev.pay_on_day ?? true,
       payment_instructions: ev.payment_instructions ?? "",
@@ -145,6 +147,7 @@ const AdminEvents = () => {
     setForm({
       ...EMPTY_FORM,
       location: last?.location ?? "",
+      maps_url: last?.maps_url ?? "",
       price_eur: last?.price_eur === null || last?.price_eur === undefined ? "" : String(last.price_eur),
       pay_on_day: last?.pay_on_day ?? true,
       payment_instructions: last?.payment_instructions ?? "",
@@ -204,6 +207,10 @@ const AdminEvents = () => {
     if (form.registration_deadline && new Date(form.registration_deadline) > start) {
       return toast.error("O prazo de inscrição tem de ser antes do início do evento.");
     }
+    const mapsUrl = form.maps_url.trim();
+    if (mapsUrl && !/^https:\/\/\S+$/i.test(mapsUrl)) {
+      return toast.error("O link do mapa tem de começar por https://");
+    }
     const price = form.price_eur.trim() === "" ? null : Number(form.price_eur.replace(",", "."));
     if (price !== null && (Number.isNaN(price) || price < 0)) return toast.error("Preço inválido.");
     const capacity = form.capacity.trim() === "" ? null : parseInt(form.capacity, 10);
@@ -215,6 +222,7 @@ const AdminEvents = () => {
       starts_at: start.toISOString(),
       ends_at: end ? end.toISOString() : null,
       location: form.location.trim() || null,
+      maps_url: mapsUrl || null,
       price_eur: price,
       pay_on_day: form.pay_on_day,
       payment_instructions: form.payment_instructions.trim() || null,
@@ -659,6 +667,24 @@ const AdminEvents = () => {
                 value={form.location}
                 onChange={(e) => set("location", e.target.value)}
               />
+            </div>
+
+            <div className="sm:col-span-6 space-y-1.5">
+              <Label htmlFor="ev-maps">Link do Google Maps</Label>
+              <Input
+                id="ev-maps"
+                type="url"
+                inputMode="url"
+                placeholder="https://maps.app.goo.gl/..."
+                value={form.maps_url}
+                onChange={(e) => set("maps_url", e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                No Google Maps, procure o local, carregue em "Partilhar" e depois em "Copiar link".
+                {form.maps_url.trim() && /^https:\/\//i.test(form.maps_url.trim()) && (
+                  <> · <a href={form.maps_url.trim()} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Testar link</a></>
+                )}
+              </p>
             </div>
 
             <div className="sm:col-span-6 space-y-1.5">

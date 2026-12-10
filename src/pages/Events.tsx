@@ -234,6 +234,17 @@ const Events = () => {
                             <div>
                               <h3 className="font-serif text-xl">{ev.title}</h3>
                               <p className="text-sm text-muted-foreground first-letter:uppercase">{fmtDateTime(ev.starts_at)}</p>
+                              {(ev.location || ev.maps_url) && (
+                                <p className="text-sm text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                  {ev.location}
+                                  {ev.maps_url && (
+                                    <a href={ev.maps_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                                      {ev.location ? "· Ver no mapa" : "Ver no mapa"}
+                                    </a>
+                                  )}
+                                </p>
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${REGISTERED_BADGE}`}>Inscrito</span>
@@ -380,8 +391,21 @@ const Events = () => {
                                   {ev.ends_at && ` - ${new Date(ev.ends_at).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`}
                                 </span>
                               </li>
-                              {ev.location && (
-                                <li className="flex items-start gap-2"><MapPin className="w-4 h-4 mt-0.5 shrink-0" />{ev.location}</li>
+                              {(ev.location || ev.maps_url) && (
+                                <li className="flex items-start gap-2">
+                                  <MapPin className="w-4 h-4 mt-0.5 shrink-0" />
+                                  <span>
+                                    {ev.location}
+                                    {ev.maps_url && (
+                                      <>
+                                        {ev.location && " · "}
+                                        <a href={ev.maps_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                                          Ver no mapa
+                                        </a>
+                                      </>
+                                    )}
+                                  </span>
+                                </li>
                               )}
                               {fmtPrice(ev.price_eur) && (
                                 <li className="flex items-start gap-2">

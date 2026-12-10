@@ -20,3 +20,6 @@ DROP TABLE IF EXISTS public.events;
 -- Desfaz 20261210090000_schedule_event_cleanup.sql
 -- SELECT cron.unschedule('cleanup-event-data');
 -- DELETE FROM vault.secrets WHERE name = 'cleanup_anon_key';
+
+-- Desfaz 20261210100000_events_maps_url.sql (correr antes do resto, se só quiser tirar o mapa):
+-- ALTER TABLE public.events DROP COLUMN maps_url;  -- e recriar list_events sem maps_url
