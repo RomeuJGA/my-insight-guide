@@ -132,7 +132,9 @@ const Events = () => {
       return;
     }
     load();
-  }, [user, authLoading, navigate, load]);
+    // Só recarrega quando muda a pessoa, não a cada renovação automática da sessão.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, authLoading, navigate, load]);
 
   const { events, parts, options, seats, hasInfo } = data;
   const eventById = useMemo(() => Object.fromEntries(events.map((e) => [e.id, e])), [events]);

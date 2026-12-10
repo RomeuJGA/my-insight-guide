@@ -92,6 +92,26 @@ const emptyForm = (): FormState => {
 
 type EditorMode = "new" | "edit" | "duplicate";
 
+// Rascunho automático do editor (guardado no navegador) para não perder o que se escreveu.
+const DRAFT_KEY = "umavatar_admin_event_draft_v1";
+type Draft = { mode: EditorMode; form: FormState; status: EventStatus; savedAt: number };
+const readDraft = (): Draft | null => {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? (JSON.parse(raw) as Draft) : null;
+  } catch {
+    return null;
+  }
+};
+const clearDraft = () => { try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignorar */ } };
+const timeAgo = (ts: number) => {
+  const min = Math.round((Date.now() - ts) / 60000);
+  if (min < 1) return "agora mesmo";
+  if (min < 60) return `há ${min} min`;
+  const h = Math.round(min / 60);
+  return h < 24 ? `há ${h} h` : `em ${new Date(ts).toLocaleDateString("pt-PT")}`;
+};
+
 const csvCell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
 const isHttps = (v: string) => /^https:\/\/\S+$/i.test(v.trim());
 
@@ -106,6 +126,50 @@ const AdminEvents = () => {
   const [editingStatus, setEditingStatus] = useState<EventStatus>("draft");
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [pendingDraft, setPendingDraft] = useState<Draft | null>(() => readDraft());
+
+  // Guarda o formulário a cada alteração enquanto o editor está aberto.
+  useEffect(() => {
+    if (!editor) return;
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ mode: editor, form, status: editingStatus, savedAt: Date.now() }));
+    } catch { /* sem espaço ou navegação privada: ignora */ }
+  }, [editor, form, editingStatus]);
+
+  /** Antes de abrir outro evento, confirma se pode descartar o rascunho pendente. */
+  const okToReplaceDraft = () => {
+    if (!pendingDraft) return true;
+    if (!window.confirm(`Tem um evento por guardar ("${pendingDraft.form.title || "sem título"}"). Descartá-lo?`)) return false;
+    clearDraft();
+    setPendingDraft(null);
+    return true;
+  };
+
+  const resumeDraft = () => {
+    if (!pendingDraft) return;
+    setForm(pendingDraft.form);
+    setEditingStatus(pendingDraft.status);
+    setEditor(pendingDraft.mode);
+    setPendingDraft(null);
+  };
+
+  const discardDraft = () => {
+    clearDraft();
+    setPendingDraft(null);
+  };
+
+  /** Fechar pelo X ou Escape: fecha mas mantém o rascunho para continuar depois. */
+  const closeKeepingDraft = () => {
+    setEditor(null);
+    setPendingDraft(readDraft());
+  };
+
+  /** Botão "Cancelar": fecha e descarta o rascunho. */
+  const cancelEditor = () => {
+    setEditor(null);
+    clearDraft();
+    setPendingDraft(null);
+  };
 
   const [selected, setSelected] = useState<EventItem | null>(null);
   const [regs, setRegs] = useState<Registration[]>([]);
@@ -205,6 +269,7 @@ const AdminEvents = () => {
   };
 
   const openNew = () => {
+    if (!okToReplaceDraft()) return;
     const f = emptyForm();
     const last = events[0];
     if (last) {
@@ -219,12 +284,14 @@ const AdminEvents = () => {
   };
 
   const openEdit = async (ev: EventItem) => {
+    if (!okToReplaceDraft()) return;
     setForm(await formFromEvent(ev, false));
     setEditingStatus(ev.status);
     setEditor("edit");
   };
 
   const openDuplicate = async (ev: EventItem) => {
+    if (!okToReplaceDraft()) return;
     setForm(await formFromEvent(ev, true));
     setEditingStatus("draft");
     setEditor("duplicate");
@@ -357,6 +424,8 @@ const AdminEvents = () => {
     if (error) return toast.error(errorText(error));
     toast.success(status === "published" ? "Evento publicado." : "Evento guardado.");
     setEditor(null);
+    clearDraft();
+    setPendingDraft(null);
     load();
   };
 
@@ -736,6 +805,18 @@ const AdminEvents = () => {
         </Button>
       </div>
 
+      {pendingDraft && !editor && (
+        <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 text-sm">
+          <Pencil className="w-4 h-4 text-primary shrink-0" />
+          <span className="flex-1 min-w-0">
+            Tem um evento por guardar: <strong>{pendingDraft.form.title || "sem título"}</strong>
+            <span className="text-muted-foreground"> ({timeAgo(pendingDraft.savedAt)})</span>
+          </span>
+          <Button size="sm" className="rounded-full h-8" onClick={resumeDraft}>Continuar</Button>
+          <Button size="sm" variant="ghost" className="rounded-full h-8" onClick={discardDraft}>Descartar</Button>
+        </div>
+      )}
+
       {loading ? (
         <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
       ) : events.length === 0 ? (
@@ -801,8 +882,11 @@ const AdminEvents = () => {
       )}
 
       {/* ---------- Editor ---------- */}
-      <Dialog open={!!editor} onOpenChange={(o) => !o && !saving && setEditor(null)}>
-        <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto">
+      <Dialog open={!!editor} onOpenChange={(o) => !o && !saving && closeKeepingDraft()}>
+        <DialogContent
+          className="sm:max-w-3xl max-h-[92vh] overflow-y-auto"
+          onInteractOutside={(e) => e.preventDefault()}
+        >
           <DialogHeader>
             <DialogTitle>{editorTitle}</DialogTitle>
             <DialogDescription>
@@ -998,7 +1082,13 @@ const AdminEvents = () => {
           </div>
 
           <DialogFooter className="gap-2 sm:gap-2">
-            <Button variant="ghost" onClick={() => setEditor(null)} disabled={saving}>Cancelar</Button>
+            <Button
+              variant="ghost"
+              disabled={saving}
+              onClick={() => window.confirm("Sair sem guardar? O que escreveu neste evento perde-se.") && cancelEditor()}
+            >
+              Cancelar
+            </Button>
             {editor === "edit" && editingStatus !== "draft" ? (
               <Button onClick={() => save(editingStatus)} disabled={saving || uploadingImage}>
                 {saving && <Loader2 className="w-4 h-4 animate-spin" />}

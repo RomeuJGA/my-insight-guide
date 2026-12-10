@@ -33,7 +33,10 @@ export function useIsAdmin() {
     return () => {
       cancelled = true;
     };
-  }, [user, authLoading]);
+    // Só volta a verificar quando muda a pessoa (não a cada renovação automática da sessão,
+    // que acontece ao voltar ao separador e desmontava o Admin com formulários abertos).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, authLoading]);
 
   return { isAdmin, loading };
 }
