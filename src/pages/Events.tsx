@@ -26,7 +26,7 @@ import {
   type EventItem, type EventPart, type Registration, type EventsData, type Subscription,
   PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
   loadEventsData, visibleOptions, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
-  optionParts, optionAvailable, changeDeadline, canChange, partSeatsLeft,
+  optionParts, optionAvailable, sharedSchedule, changeDeadline, canChange, partSeatsLeft,
   isValidEmail, isValidPhone, errorText, validateProofFile, uploadProof, openProof, sendEventEmail,
 } from "@/lib/events";
 import { Switch } from "@/components/ui/switch";
@@ -50,13 +50,27 @@ const Linkify = ({ text }: { text: string }) => (
   </>
 );
 
-const PartLine = ({ part, seatsLeft }: { part: EventPart; seatsLeft?: number | null }) => (
+/** Data partilhada por todas as partes, mostrada uma só vez por cima delas. */
+const SharedDate = ({ parts }: { parts: EventPart[] }) => {
+  const shared = sharedSchedule(parts);
+  if (!shared) return null;
+  return (
+    <p className="text-sm text-muted-foreground flex items-start gap-1.5 mb-3">
+      {parts[0].recurrence === "weekly" ? <Repeat className="w-3.5 h-3.5 mt-0.5 shrink-0" /> : <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
+      <span className="first-letter:uppercase">{shared}</span>
+    </p>
+  );
+};
+
+const PartLine = ({ part, seatsLeft, hideDate }: { part: EventPart; seatsLeft?: number | null; hideDate?: boolean }) => (
   <li className="text-sm">
     <p className="font-medium text-foreground">{part.name}</p>
-    <p className="text-muted-foreground flex items-start gap-1.5 mt-0.5">
-      {part.recurrence === "weekly" ? <Repeat className="w-3.5 h-3.5 mt-0.5 shrink-0" /> : <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
-      <span className="first-letter:uppercase">{describePartSchedule(part)}</span>
-    </p>
+    {!hideDate && (
+      <p className="text-muted-foreground flex items-start gap-1.5 mt-0.5">
+        {part.recurrence === "weekly" ? <Repeat className="w-3.5 h-3.5 mt-0.5 shrink-0" /> : <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
+        <span className="first-letter:uppercase">{describePartSchedule(part)}</span>
+      </p>
+    )}
     {(part.location || part.maps_url) && (
       <p className="text-muted-foreground flex items-start gap-1.5 mt-0.5">
         <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0" />
@@ -420,13 +434,14 @@ const Events = () => {
                           )}
 
                           {/* Partes incluídas, com a informação reservada de cada uma */}
+                          <SharedDate parts={included} />
                           <ul className="space-y-4 border-l-2 border-border pl-4">
                             {included.map((p) => {
                               const info = privateInfo[p.id];
                               const from = linkAvailableFrom(p);
                               return (
                                 <li key={p.id} className="space-y-2">
-                                  <PartLine part={p} />
+                                  <PartLine part={p} hideDate={!!sharedSchedule(included)} />
                                   {ev.status === "published" && info && (
                                     <div className="rounded-xl bg-muted/60 px-4 py-3 text-sm">
                                       <p className="font-medium mb-1">Informação para participantes</p>
@@ -589,8 +604,11 @@ const Events = () => {
                               <p className="whitespace-pre-line text-foreground/90 mb-5">{ev.description}</p>
                             )}
 
+                            <SharedDate parts={evParts} />
                             <ul className="space-y-3 mb-5">
-                              {evParts.map((p) => <PartLine key={p.id} part={p} seatsLeft={partSeatsLeft(p, seats)} />)}
+                              {evParts.map((p) => (
+                                <PartLine key={p.id} part={p} seatsLeft={partSeatsLeft(p, seats)} hideDate={!!sharedSchedule(evParts)} />
+                              ))}
                             </ul>
 
                             {single && fmtPrice(single.price_eur) && (

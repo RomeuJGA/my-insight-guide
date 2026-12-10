@@ -233,6 +233,13 @@ export function describePartSchedule(part: EventPart): string {
   return `Às ${wd}, ${time}: ${days}`;
 }
 
+/** Se todas as partes (2 ou mais) têm o mesmo horário, devolve-o, para o mostrar uma só vez. */
+export function sharedSchedule(parts: EventPart[]): string | null {
+  if (parts.length < 2) return null;
+  const first = describePartSchedule(parts[0]);
+  return parts.every((p) => describePartSchedule(p) === first) ? first : null;
+}
+
 /** 00:00 do dia anterior à primeira sessão: quando o link reservado fica visível. */
 export function linkAvailableFrom(part: Pick<EventPart, "starts_at">): Date {
   const d = new Date(part.starts_at);

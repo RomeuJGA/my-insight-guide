@@ -73,6 +73,9 @@ const Renewal = () => {
   };
 
   const price = summary ? fmtPrice(summary.price_eur) : null;
+  // Mesma data em todas as partes: mostrada uma só vez.
+  const shared = summary && summary.parts.length > 1 && summary.parts.every((p) => p.schedule === summary.parts[0].schedule)
+    ? summary.parts[0].schedule : null;
 
   return (
     <main className="min-h-screen bg-background">
@@ -119,14 +122,22 @@ const Renewal = () => {
                 </p>
               </div>
 
+              {shared && (
+                <p className="text-sm text-muted-foreground flex items-start gap-1.5 -mb-2">
+                  <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  <span className="first-letter:uppercase">{shared}</span>
+                </p>
+              )}
               <ul className="space-y-3 border-l-2 border-border pl-4">
                 {summary.parts.map((p) => (
                   <li key={p.name} className="text-sm">
                     <p className="font-medium">{p.name}</p>
-                    <p className="text-muted-foreground flex items-start gap-1.5">
-                      <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                      <span className="first-letter:uppercase">{p.schedule}</span>
-                    </p>
+                    {!shared && (
+                      <p className="text-muted-foreground flex items-start gap-1.5">
+                        <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                        <span className="first-letter:uppercase">{p.schedule}</span>
+                      </p>
+                    )}
                     {p.location && (
                       <p className="text-muted-foreground flex items-start gap-1.5">
                         <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0" />

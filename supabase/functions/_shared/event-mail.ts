@@ -124,10 +124,13 @@ function layout(appUrl: string, title: string, intro: string, body: string) {
 
 function summaryBox(ctx: RegistrationContext) {
   const price = money(ctx.option.price_eur);
-  const parts = ctx.parts.map((p) => `
+  // Mesma data em todas as partes: mostrada uma só vez, por cima.
+  const schedules = ctx.parts.map((p) => describeSchedule(p));
+  const shared = schedules.length > 1 && schedules.every((s) => s === schedules[0]) ? schedules[0] : null;
+  const parts = ctx.parts.map((p, i) => `
     <tr><td style="padding:10px 0;border-top:1px solid #e4dfd3;font-family:Arial,sans-serif;font-size:14px;color:#333;line-height:1.5;">
-      <strong>${esc(p.name)}</strong><br>
-      <span style="color:#666;">${esc(describeSchedule(p))}</span>
+      <strong>${esc(p.name)}</strong>
+      ${shared ? "" : `<br><span style="color:#666;">${esc(schedules[i])}</span>`}
       ${p.location ? `<br><span style="color:#666;">${esc(p.location)}</span>` : ""}
       ${p.maps_url ? ` · <a href="${esc(p.maps_url)}" style="color:#1a2e22;">Ver no mapa</a>` : ""}
     </td></tr>`).join("");
@@ -138,6 +141,7 @@ function summaryBox(ctx: RegistrationContext) {
     <p style="margin:0 0 12px;font-family:Arial,sans-serif;font-size:14px;color:#333;">
       Opção: <strong>${esc(ctx.option.name)}</strong>${price ? ` · <strong>${price}</strong>` : ""}
     </p>
+    ${shared ? `<p style="margin:0 0 10px;font-family:Arial,sans-serif;font-size:14px;color:#666;">${esc(shared.charAt(0).toUpperCase() + shared.slice(1))}</p>` : ""}
     <table width="100%" cellpadding="0" cellspacing="0">${parts}</table>
   </td></tr></table>`;
 }
