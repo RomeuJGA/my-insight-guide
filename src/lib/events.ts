@@ -6,6 +6,7 @@ export type Recurrence = "none" | "weekly";
 
 export type EventItem = {
   id: string;
+  series_id: string; // eventos mensais da mesma série (o duplicado herda)
   title: string;
   description: string;
   starts_at: string; // primeira sessão do evento
@@ -34,6 +35,7 @@ export type EventPart = {
 export type EventOption = {
   id: string;
   event_id: string;
+  series_key: string; // a "mesma" opção de mês para mês
   name: string;
   description: string | null;
   price_eur: number | null;
@@ -56,8 +58,43 @@ export type Registration = {
   proof_path: string | null;
   proof_uploaded_at: string | null;
   rejection_reason: string | null;
+  source: "direct" | "renewal";
+  renewal_status: "pending" | "confirmed" | null;
+  confirmation_sent_at: string | null;
   created_at: string;
 };
+
+export type Subscription = {
+  id: string;
+  user_id: string;
+  series_id: string;
+  option_series_key: string;
+  full_name: string;
+  email: string;
+  active: boolean;
+};
+
+/** Envia um email de inscrição pelo servidor. Não bloqueia a interface se falhar. */
+export async function sendEventEmail(type: "registration" | "option_changed" | "payment_confirmed", registrationId: string) {
+  try {
+    const { data, error } = await supabase.functions.invoke("event-email", {
+      body: { type, registration_id: registrationId },
+    });
+    return !error && !!data?.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Corre as renovações automáticas (o servidor só inscreve em eventos cujo mês já começou). */
+export async function runRenewals(): Promise<Record<string, number> | null> {
+  try {
+    const { data, error } = await supabase.functions.invoke("process-event-renewals", { body: {} });
+    return error ? null : (data?.summary ?? {});
+  } catch {
+    return null;
+  }
+}
 
 export type EventsData = {
   events: EventItem[];

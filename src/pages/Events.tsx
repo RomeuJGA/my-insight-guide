@@ -23,12 +23,13 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  type EventItem, type EventPart, type Registration, type EventsData,
+  type EventItem, type EventPart, type Registration, type EventsData, type Subscription,
   PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
   loadEventsData, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
   optionParts, optionAvailable, changeDeadline, canChange, partSeatsLeft,
-  isValidEmail, isValidPhone, errorText, validateProofFile, uploadProof, openProof,
+  isValidEmail, isValidPhone, errorText, validateProofFile, uploadProof, openProof, sendEventEmail,
 } from "@/lib/events";
+import { Switch } from "@/components/ui/switch";
 
 type PrivateInfo = { part_id: string; info: string };
 
@@ -90,7 +91,9 @@ const Events = () => {
   const [loading, setLoading] = useState(true);
 
   const [registering, setRegistering] = useState<EventItem | null>(null);
-  const [form, setForm] = useState({ option_id: "", full_name: "", email: "", phone: "", notes: "" });
+  const [form, setForm] = useState({ option_id: "", full_name: "", email: "", phone: "", notes: "", auto_renew: false });
+  const [subs, setSubs] = useState<Subscription[]>([]);
+  const [busySub, setBusySub] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const [changing, setChanging] = useState<Registration | null>(null);
@@ -106,10 +109,11 @@ const Events = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [d, regRes, infoRes] = await Promise.all([
+      const [d, regRes, infoRes, subRes] = await Promise.all([
         loadEventsData(),
         supabase.from("event_registrations" as never).select("*").order("created_at", { ascending: false }),
         supabase.from("event_part_private" as never).select("part_id, info"),
+        supabase.from("event_subscriptions" as never).select("*"),
       ]);
       if (regRes.error) throw regRes.error;
       setData(d);
@@ -119,6 +123,7 @@ const Events = () => {
         if (row.info?.trim()) map[row.part_id] = row.info;
       }
       setPrivateInfo(map);
+      setSubs((subRes.data ?? []) as unknown as Subscription[]);
     } catch {
       toast.error("Não foi possível carregar os eventos.");
     }
@@ -177,6 +182,7 @@ const Events = () => {
       email: last?.email ?? user?.email ?? "",
       phone: last?.phone ?? "",
       notes: "",
+      auto_renew: false,
     });
     setRegistering(ev);
   };
@@ -189,17 +195,19 @@ const Events = () => {
     if (!isValidPhone(form.phone)) return toast.error("Indique um número de telemóvel válido.");
 
     setSubmitting(true);
-    const { error } = await supabase.rpc("register_for_event" as never, {
+    const { data, error } = await supabase.rpc("register_for_event" as never, {
       _event_id: registering.id,
       _option_id: form.option_id,
       _full_name: form.full_name.trim(),
       _email: form.email.trim(),
       _phone: form.phone.trim(),
       _notes: form.notes.trim() || null,
+      _auto_renew: form.auto_renew,
     } as never);
     setSubmitting(false);
     if (error) return toast.error(errorText(error));
-    toast.success("Está inscrito! Veja abaixo como pagar.");
+    toast.success("Está inscrito! Enviámos-lhe um email com o resumo e como pagar.");
+    void sendEventEmail("registration", data as unknown as string);
     setRegistering(null);
     await load();
     document.getElementById("minhas-inscricoes")?.scrollIntoView({ behavior: "smooth" });
@@ -222,8 +230,30 @@ const Events = () => {
     } as never);
     setChangeBusy(false);
     if (error) return toast.error(errorText(error));
-    toast.success("Opção alterada.");
+    toast.success("Opção alterada. Enviámos-lhe um email com o novo resumo.");
+    void sendEventEmail("option_changed", changing.id);
     setChanging(null);
+    load();
+  };
+
+  const seriesOf = (reg: Registration) => eventById[reg.event_id]?.series_id;
+  const subFor = (reg: Registration) => subs.find((x) => x.series_id === seriesOf(reg));
+
+  const toggleAutoRenew = async (reg: Registration, on: boolean) => {
+    setBusySub(reg.id);
+    const { error } = await supabase.rpc("set_auto_renew" as never, { _registration_id: reg.id, _on: on } as never);
+    setBusySub(null);
+    if (error) return toast.error(errorText(error));
+    toast.success(on
+      ? "Renovação automática ligada: será inscrito todos os meses com esta opção."
+      : "Renovação automática desligada.");
+    load();
+  };
+
+  const confirmRenewal = async (reg: Registration) => {
+    const { error } = await supabase.rpc("confirm_my_renewal" as never, { _registration_id: reg.id } as never);
+    if (error) return toast.error(errorText(error));
+    toast.success("Presença confirmada. Obrigado!");
     load();
   };
 
@@ -337,7 +367,6 @@ const Events = () => {
             <h1 className="font-serif text-3xl md:text-5xl mb-3">Eventos</h1>
             <p className="text-muted-foreground">
               Inscreva-se nos próximos eventos e envie aqui o comprovativo de pagamento.
-              O pagamento é feito fora do site, de acordo com as instruções de cada evento.
             </p>
           </header>
 
@@ -373,6 +402,11 @@ const Events = () => {
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${REGISTERED_BADGE}`}>Inscrito</span>
+                              {reg.source === "renewal" && (
+                                <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-muted text-muted-foreground">
+                                  {reg.renewal_status === "confirmed" ? "Renovada e confirmada" : "Renovada automaticamente"}
+                                </span>
+                              )}
                               <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${PAYMENT_CLASSES[reg.payment_status]}`}>
                                 {PAYMENT_LABELS[reg.payment_status]}
                               </span>
@@ -442,6 +476,29 @@ const Events = () => {
                             <p className="mt-4 text-sm flex items-center gap-2 text-green-700 dark:text-green-400">
                               <CheckCircle2 className="w-4 h-4 shrink-0" /> Pagamento confirmado. Até breve!
                             </p>
+                          )}
+
+                          {reg.source === "renewal" && reg.renewal_status === "pending" && ev.status === "published" && !past && (
+                            <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
+                              <span className="flex-1 min-w-0">Foi inscrito automaticamente este mês. Confirma a sua presença?</span>
+                              <Button size="sm" className="rounded-full" onClick={() => confirmRenewal(reg)}>Confirmar</Button>
+                            </div>
+                          )}
+
+                          {ev.status === "published" && !past && (
+                            <label className="mt-4 flex items-center gap-3 text-sm cursor-pointer">
+                              <Switch
+                                checked={!!subFor(reg)?.active}
+                                disabled={busySub === reg.id}
+                                onCheckedChange={(v) => toggleAutoRenew(reg, v)}
+                              />
+                              <span>
+                                Renovar automaticamente todos os meses
+                                <span className="block text-xs text-muted-foreground">
+                                  No início de cada mês é inscrito no evento seguinte com a mesma opção e recebe um email para confirmar ou cancelar.
+                                </span>
+                              </span>
+                            </label>
                           )}
 
                           <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -625,6 +682,19 @@ const Events = () => {
                 <Textarea id="reg-notes" rows={3} value={form.notes} maxLength={1000}
                   onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
               </div>
+              <label className="flex items-start gap-3 rounded-xl border border-border px-4 py-3 cursor-pointer">
+                <Switch
+                  className="mt-0.5"
+                  checked={form.auto_renew}
+                  onCheckedChange={(v) => setForm((f) => ({ ...f, auto_renew: v }))}
+                />
+                <span className="text-sm">
+                  Renovar automaticamente todos os meses
+                  <span className="block text-xs text-muted-foreground">
+                    No início de cada mês fica inscrito no evento seguinte com a mesma opção e recebe um email para confirmar ou cancelar. Pode desligar quando quiser.
+                  </span>
+                </span>
+              </label>
               {form.option_id && optionById[form.option_id] && (() => {
                 const o = optionById[form.option_id];
                 const dl = changeDeadline(o, partsById);

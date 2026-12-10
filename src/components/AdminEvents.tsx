@@ -18,6 +18,7 @@ import {
   type PaymentStatus, type Recurrence, type EventsData,
   PAYMENT_LABELS, PAYMENT_CLASSES, loadEventsData, fmtShort, fmtPrice, errorText, openProof,
   localDate, localTime, toLocalInputSafe, describePartSchedule, endOfMonth, WEEKDAYS_PLURAL,
+  sendEventEmail, runRenewals,
 } from "@/lib/events";
 
 const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
@@ -49,6 +50,7 @@ type PartForm = {
 
 type OptionForm = {
   id: string;
+  series_key: string; // vazio = opção nova
   name: string;
   description: string;
   price_eur: string;
@@ -60,6 +62,7 @@ type OptionForm = {
 
 type FormState = {
   id: string;
+  series_id: string; // vazio = série nova
   title: string;
   description: string;
   image_url: string;
@@ -78,14 +81,14 @@ const newPart = (name = ""): PartForm => ({
 });
 
 const newOption = (name = "", partIds: string[] = []): OptionForm => ({
-  id: uuid(), name, description: "", price_eur: "", pay_on_day: false, active: true, part_ids: partIds,
+  id: uuid(), series_key: "", name, description: "", price_eur: "", pay_on_day: false, active: true, part_ids: partIds,
   has_registrations: false,
 });
 
 const emptyForm = (): FormState => {
   const part = newPart("Evento");
   return {
-    id: uuid(), title: "", description: "", image_url: "", payment_instructions: "", registration_deadline: "",
+    id: uuid(), series_id: "", title: "", description: "", image_url: "", payment_instructions: "", registration_deadline: "",
     multi: false, parts: [part], options: [newOption("Inscrição", [part.id])],
   };
 };
@@ -174,6 +177,7 @@ const AdminEvents = () => {
   const [selected, setSelected] = useState<EventItem | null>(null);
   const [regs, setRegs] = useState<Registration[]>([]);
   const [regsLoading, setRegsLoading] = useState(false);
+  const [renewers, setRenewers] = useState<Set<string>>(new Set());
   const [busyReg, setBusyReg] = useState<string | null>(null);
   const [filter, setFilter] = useState<PaymentStatus | "all">("all");
   const [partFilter, setPartFilter] = useState<string>("all");
@@ -246,6 +250,7 @@ const AdminEvents = () => {
     });
     const optionsForm: OptionForm[] = evOptions.map((o) => ({
       id: duplicate ? uuid() : o.id,
+      series_key: o.series_key, // ao duplicar, a opção continua a ser "a mesma" (renovações)
       name: o.name,
       description: o.description ?? "",
       price_eur: o.price_eur === null ? "" : String(o.price_eur),
@@ -257,6 +262,7 @@ const AdminEvents = () => {
     const simple = partsForm.length === 1 && optionsForm.length === 1 && partsForm[0].recurrence === "none";
     return {
       id: duplicate ? uuid() : ev.id,
+      series_id: ev.series_id, // o duplicado fica na mesma série
       title: ev.title,
       description: ev.description ?? "",
       image_url: ev.image_url ?? "",
@@ -390,6 +396,7 @@ const AdminEvents = () => {
       if (partIds.length === 0) return toast.error(`Escolha o que a opção ${label} inclui.`);
       optionsPayload.push({
         id: o.id,
+        series_key: o.series_key,
         name: f.multi ? o.name.trim() : "Inscrição",
         description: o.description.trim(),
         price_eur: price === null ? "" : String(price),
@@ -410,6 +417,7 @@ const AdminEvents = () => {
     const { error } = await supabase.rpc("admin_save_event" as never, {
       _event: {
         id: f.id,
+        series_id: f.series_id,
         title: f.title.trim(),
         description: f.description.trim(),
         payment_instructions: f.payment_instructions.trim(),
@@ -423,16 +431,28 @@ const AdminEvents = () => {
     setSaving(false);
     if (error) return toast.error(errorText(error));
     toast.success(status === "published" ? "Evento publicado." : "Evento guardado.");
+    if (status === "published") void announceRenewals();
     setEditor(null);
     clearDraft();
     setPendingDraft(null);
     load();
   };
 
+  /** Depois de publicar: inscreve quem tem renovação automática (se o mês do evento já começou). */
+  const announceRenewals = async () => {
+    const r = await runRenewals();
+    const n = r?.renewed ?? 0;
+    if (n > 0) {
+      toast.success(`${n} ${n === 1 ? "pessoa renovada" : "pessoas renovadas"} automaticamente. Já receberam o email.`);
+      load();
+    }
+  };
+
   const setStatus = async (ev: EventItem, status: EventStatus) => {
     const { error } = await supabase.from("events" as never).update({ status } as never).eq("id", ev.id);
     if (error) return toast.error(errorText(error));
     toast.success(`Evento ${EVENT_STATUS_LABELS[status].toLowerCase()}.`);
+    if (status === "published") void announceRenewals();
     load();
   };
 
@@ -459,6 +479,12 @@ const AdminEvents = () => {
       .order("created_at", { ascending: true });
     if (error) toast.error(errorText(error));
     else setRegs((rows ?? []) as unknown as Registration[]);
+    const { data: subs } = await supabase
+      .from("event_subscriptions" as never)
+      .select("user_id")
+      .eq("series_id", ev.series_id)
+      .eq("active", true);
+    setRenewers(new Set(((subs ?? []) as unknown as { user_id: string }[]).map((x) => x.user_id)));
     setRegsLoading(false);
   };
 
@@ -471,8 +497,11 @@ const AdminEvents = () => {
     setRegs((prev) => prev.map((r) => (r.id === reg.id ? { ...r, ...patch } : r)));
   };
 
-  const markPaid = (reg: Registration) =>
-    updateReg(reg, { payment_status: "paid", rejection_reason: null }, `${reg.full_name}: pagamento confirmado.`);
+  const markPaid = async (reg: Registration) => {
+    await updateReg(reg, { payment_status: "paid", rejection_reason: null }, `${reg.full_name}: pagamento confirmado.`);
+    if (await sendEventEmail("payment_confirmed", reg.id)) toast.success(`Email de pagamento confirmado enviado a ${reg.email}.`);
+    else toast.error("O pagamento ficou marcado, mas o email não foi enviado.");
+  };
   const unmarkPaid = (reg: Registration) =>
     updateReg(reg, { payment_status: reg.proof_path ? "proof_submitted" : "unpaid" }, `${reg.full_name}: pagamento desmarcado.`);
   const changeOption = (reg: Registration, optionId: string) =>
@@ -556,6 +585,7 @@ const AdminEvents = () => {
             <h2 className="font-serif text-2xl">{selected.title}</h2>
             <p className="text-sm text-muted-foreground">
               {fmtShort(selected.starts_at)} · {total} {total === 1 ? "inscrito" : "inscritos"} · {counts.paid ?? 0} pagos
+              {renewers.size > 0 && ` · ${renewers.size} com renovação automática`}
             </p>
           </div>
           <Button variant="outline" size="sm" className="rounded-full" onClick={exportCsv} disabled={visibleRegs.length === 0}>
@@ -615,6 +645,18 @@ const AdminEvents = () => {
                         {" · "}
                         <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="hover:text-foreground">{r.phone}</a>
                       </p>
+                      {(r.source === "renewal" || renewers.has(r.user_id)) && (
+                        <p className="flex flex-wrap gap-1 mt-1">
+                          {r.source === "renewal" && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                              {r.renewal_status === "confirmed" ? "Renovada · confirmada" : "Renovada · a aguardar confirmação"}
+                            </span>
+                          )}
+                          {renewers.has(r.user_id) && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/10 text-primary">Renova todos os meses</span>
+                          )}
+                        </p>
+                      )}
                       <p className="text-sm mt-1">
                         <span className="font-medium">{o?.name}</span>
                         {o && fmtPrice(o.price_eur) && <span className="text-muted-foreground"> · {fmtPrice(o.price_eur)}</span>}

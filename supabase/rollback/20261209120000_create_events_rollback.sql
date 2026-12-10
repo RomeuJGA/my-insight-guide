@@ -35,3 +35,11 @@ DROP TABLE IF EXISTS public.events;
 -- DROP FUNCTION IF EXISTS public.option_first_start(UUID);
 -- DROP FUNCTION IF EXISTS public.lisbon_day_before(TIMESTAMPTZ);
 -- DROP TABLE IF EXISTS public.event_option_parts, public.event_options, public.event_part_private, public.event_parts;
+
+-- Desfaz 20261210140000_schedule_event_jobs.sql e 20261210130000_event_emails_and_renewals.sql:
+-- SELECT cron.unschedule('process-event-renewals'); SELECT cron.unschedule('cleanup-event-data');
+-- DELETE FROM vault.secrets WHERE name = 'events_cron_secret';
+-- DROP FUNCTION IF EXISTS public.process_event_renewals(), public.confirm_my_renewal(UUID), public.set_auto_renew(UUID, BOOLEAN);
+-- DROP TABLE IF EXISTS public.event_action_tokens, public.event_renewal_log, public.event_subscriptions;
+-- ALTER TABLE public.event_registrations DROP COLUMN source, DROP COLUMN renewal_status, DROP COLUMN confirmation_sent_at;
+-- ALTER TABLE public.event_options DROP COLUMN series_key;  ALTER TABLE public.events DROP COLUMN series_id;

@@ -2,7 +2,7 @@
 // de eventos que terminaram há mais de 6 meses. Os eventos em si ficam (não têm
 // dados pessoais e servem para duplicar).
 //
-// Chamada todos os dias pelo pg_cron (ver migração 20261210090000_schedule_event_cleanup.sql).
+// Chamada todos os dias pelo pg_cron (ver migração 20261210140000_schedule_event_jobs.sql), com o cabeçalho x-cron-secret.
 // É idempotente e só faz o que a Política de Privacidade promete, por isso não faz
 // mal se for chamada mais vezes.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -13,6 +13,8 @@ const BATCH = 100;
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+  const secret = Deno.env.get("CRON_SECRET");
+  if (!secret || req.headers.get("x-cron-secret") !== secret) return jsonResponse({ error: "Não autorizado." }, 401);
 
   const admin = createClient(
     Deno.env.get("SUPABASE_URL")!,
