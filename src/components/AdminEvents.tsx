@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CalendarDays, Plus, Pencil, Users, Loader2, ArrowLeft, FileText, Check, X,
-  Download, Trash2, ImagePlus, Eye, EyeOff, Ban, Copy, Undo2,
+  Download, Trash2, ImagePlus, Eye, EyeOff, Ban, Copy, Undo2, ChevronUp, ChevronDown, Layers,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -14,8 +14,10 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  type EventItem, type EventStatus, type Registration, type PaymentStatus,
-  PAYMENT_LABELS, PAYMENT_CLASSES, fmtShort, fmtPrice, errorText, openProof,
+  type EventItem, type EventStatus, type EventPart, type Registration,
+  type PaymentStatus, type Recurrence, type EventsData,
+  PAYMENT_LABELS, PAYMENT_CLASSES, loadEventsData, fmtShort, fmtPrice, errorText, openProof,
+  localDate, localTime, toLocalInputSafe, describePartSchedule, endOfMonth, WEEKDAYS_PLURAL,
 } from "@/lib/events";
 
 const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
@@ -29,50 +31,79 @@ const EVENT_STATUS_CLASSES: Record<EventStatus, string> = {
   cancelled: "bg-destructive/10 text-destructive",
 };
 
-type FormState = {
-  title: string;
-  description: string;
+// ---------- Formulário ----------
+
+type PartForm = {
+  id: string;
+  name: string;
   date: string;        // AAAA-MM-DD
   start_time: string;  // HH:MM
-  end_time: string;    // HH:MM (opcional; se for menor que o início, termina no dia seguinte)
+  end_time: string;    // HH:MM
+  recurrence: Recurrence;
+  repeat_until: string; // AAAA-MM-DD (vazio = fim do mês)
   location: string;
   maps_url: string;
-  price_eur: string;
-  pay_on_day: boolean;
-  payment_instructions: string;
   capacity: string;
-  registration_deadline: string; // datetime-local (opcional)
-  image_url: string;
   private_info: string;
 };
 
-const EMPTY_FORM: FormState = {
-  title: "", description: "", date: "", start_time: "", end_time: "", location: "", maps_url: "", price_eur: "",
-  pay_on_day: true, payment_instructions: "", capacity: "", registration_deadline: "", image_url: "",
-  private_info: "",
+type OptionForm = {
+  id: string;
+  name: string;
+  description: string;
+  price_eur: string;
+  pay_on_day: boolean;
+  active: boolean;
+  part_ids: string[];
+  has_registrations: boolean;
 };
 
-type EditorMode = { kind: "new" } | { kind: "edit"; event: EventItem } | { kind: "duplicate"; from: EventItem };
-
-const pad = (n: number) => String(n).padStart(2, "0");
-const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const localTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const toLocalInput = (iso: string | null) => {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return `${localDate(d)}T${localTime(d)}`;
+type FormState = {
+  id: string;
+  title: string;
+  description: string;
+  image_url: string;
+  payment_instructions: string;
+  registration_deadline: string; // datetime-local
+  multi: boolean;
+  parts: PartForm[];
+  options: OptionForm[];
 };
-const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
+
+const uuid = () => crypto.randomUUID();
+
+const newPart = (name = ""): PartForm => ({
+  id: uuid(), name, date: "", start_time: "", end_time: "", recurrence: "none", repeat_until: "",
+  location: "", maps_url: "", capacity: "", private_info: "",
+});
+
+const newOption = (name = "", partIds: string[] = []): OptionForm => ({
+  id: uuid(), name, description: "", price_eur: "", pay_on_day: false, active: true, part_ids: partIds,
+  has_registrations: false,
+});
+
+const emptyForm = (): FormState => {
+  const part = newPart("Evento");
+  return {
+    id: uuid(), title: "", description: "", image_url: "", payment_instructions: "", registration_deadline: "",
+    multi: false, parts: [part], options: [newOption("Inscrição", [part.id])],
+  };
+};
+
+type EditorMode = "new" | "edit" | "duplicate";
 
 const csvCell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+const isHttps = (v: string) => /^https:\/\/\S+$/i.test(v.trim());
 
 const AdminEvents = () => {
-  const [events, setEvents] = useState<EventItem[]>([]);
+  const [data, setData] = useState<EventsData>({ events: [], parts: [], options: [], seats: {}, hasInfo: {} });
+  const [regCounts, setRegCounts] = useState<Record<string, number>>({});
+  const [optionRegs, setOptionRegs] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
 
   const [editor, setEditor] = useState<EditorMode | null>(null);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [currentStatus, setCurrentStatus] = useState<EventStatus>("draft");
+  const [form, setForm] = useState<FormState>(emptyForm());
+  const [editingStatus, setEditingStatus] = useState<EventStatus>("draft");
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
 
@@ -81,209 +112,285 @@ const AdminEvents = () => {
   const [regsLoading, setRegsLoading] = useState(false);
   const [busyReg, setBusyReg] = useState<string | null>(null);
   const [filter, setFilter] = useState<PaymentStatus | "all">("all");
+  const [partFilter, setPartFilter] = useState<string>("all");
 
   const [rejecting, setRejecting] = useState<Registration | null>(null);
   const [rejectReason, setRejectReason] = useState("");
 
-  const loadEvents = useCallback(async () => {
+  const load = useCallback(async () => {
     setLoading(true);
-    const { data, error } = await supabase.rpc("list_events" as never);
-    if (error) toast.error(errorText(error));
-    else setEvents(((data ?? []) as unknown as EventItem[]).slice().sort(
-      (a, b) => +new Date(b.starts_at) - +new Date(a.starts_at),
-    ));
+    try {
+      const [d, r] = await Promise.all([
+        loadEventsData(),
+        supabase.from("event_registrations" as never).select("event_id, option_id"),
+      ]);
+      if (r.error) throw r.error;
+      const counts: Record<string, number> = {};
+      const withRegs = new Set<string>();
+      for (const row of (r.data ?? []) as unknown as { event_id: string; option_id: string }[]) {
+        counts[row.event_id] = (counts[row.event_id] ?? 0) + 1;
+        withRegs.add(row.option_id);
+      }
+      d.events.sort((a, b) => +new Date(b.starts_at) - +new Date(a.starts_at));
+      setData(d);
+      setRegCounts(counts);
+      setOptionRegs(withRegs);
+    } catch (err) {
+      toast.error(errorText(err));
+    }
     setLoading(false);
   }, []);
 
-  useEffect(() => { loadEvents(); }, [loadEvents]);
+  useEffect(() => { load(); }, [load]);
 
-  const loadRegs = useCallback(async (ev: EventItem) => {
-    setRegsLoading(true);
-    const { data, error } = await supabase
-      .from("event_registrations" as never)
-      .select("*")
-      .eq("event_id", ev.id)
-      .order("created_at", { ascending: true });
-    if (error) toast.error(errorText(error));
-    else setRegs((data ?? []) as unknown as Registration[]);
-    setRegsLoading(false);
-  }, []);
+  const { events, parts, options } = data;
+  const partsById = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p])), [parts]);
+  const optionById = useMemo(() => Object.fromEntries(options.map((o) => [o.id, o])), [options]);
+  const partsOf = (eventId: string) => parts.filter((p) => p.event_id === eventId);
+  const optionsOf = (eventId: string) => options.filter((o) => o.event_id === eventId);
 
-  // ---------- Editor ----------
+  // ---------- Abrir o editor ----------
 
-  const fetchPrivateInfo = async (eventId: string) => {
-    const { data } = await supabase
-      .from("event_private_info" as never)
-      .select("info")
-      .eq("event_id", eventId)
-      .maybeSingle();
-    return (data as { info?: string } | null)?.info ?? "";
-  };
+  const formFromEvent = async (ev: EventItem, duplicate: boolean): Promise<FormState> => {
+    const evParts = partsOf(ev.id);
+    const evOptions = optionsOf(ev.id);
+    const { data: infos } = await supabase
+      .from("event_part_private" as never)
+      .select("part_id, info")
+      .in("part_id", evParts.map((p) => p.id));
+    const infoMap = Object.fromEntries(((infos ?? []) as unknown as { part_id: string; info: string }[]).map((i) => [i.part_id, i.info]));
 
-  const formFromEvent = async (ev: EventItem, keepDates: boolean): Promise<FormState> => {
-    const start = new Date(ev.starts_at);
-    const end = ev.ends_at ? new Date(ev.ends_at) : null;
+    // Ao duplicar, cada parte e opção recebe um id novo; as ligações são refeitas.
+    const idMap: Record<string, string> = {};
+    for (const p of evParts) idMap[p.id] = duplicate ? uuid() : p.id;
+
+    const partsForm: PartForm[] = evParts.map((p) => {
+      const start = new Date(p.starts_at);
+      return {
+        id: idMap[p.id],
+        name: p.name,
+        date: duplicate ? "" : localDate(start),
+        start_time: localTime(start),
+        end_time: p.ends_at ? localTime(new Date(p.ends_at)) : "",
+        recurrence: p.recurrence,
+        repeat_until: duplicate ? "" : (p.repeat_until ?? ""),
+        location: p.location ?? "",
+        maps_url: p.maps_url ?? "",
+        capacity: p.capacity === null ? "" : String(p.capacity),
+        private_info: infoMap[p.id] ?? "",
+      };
+    });
+    const optionsForm: OptionForm[] = evOptions.map((o) => ({
+      id: duplicate ? uuid() : o.id,
+      name: o.name,
+      description: o.description ?? "",
+      price_eur: o.price_eur === null ? "" : String(o.price_eur),
+      pay_on_day: o.pay_on_day,
+      active: o.active,
+      part_ids: o.part_ids.map((id) => idMap[id]).filter(Boolean),
+      has_registrations: !duplicate && optionRegs.has(o.id),
+    }));
+    const simple = partsForm.length === 1 && optionsForm.length === 1 && partsForm[0].recurrence === "none";
     return {
+      id: duplicate ? uuid() : ev.id,
       title: ev.title,
       description: ev.description ?? "",
-      date: keepDates ? localDate(start) : "",
-      start_time: localTime(start),
-      end_time: end ? localTime(end) : "",
-      location: ev.location ?? "",
-      maps_url: ev.maps_url ?? "",
-      price_eur: ev.price_eur === null ? "" : String(ev.price_eur),
-      pay_on_day: ev.pay_on_day ?? true,
-      payment_instructions: ev.payment_instructions ?? "",
-      capacity: ev.capacity === null ? "" : String(ev.capacity),
-      registration_deadline: keepDates ? toLocalInput(ev.registration_deadline) : "",
       image_url: ev.image_url ?? "",
-      private_info: await fetchPrivateInfo(ev.id),
+      payment_instructions: ev.payment_instructions ?? "",
+      registration_deadline: duplicate ? "" : toLocalInputSafe(ev.registration_deadline),
+      multi: !simple,
+      parts: partsForm.length ? partsForm : [newPart("Evento")],
+      options: optionsForm,
     };
   };
 
   const openNew = () => {
-    // Começa com os dados práticos do evento mais recente (local, preço, pagamento).
+    const f = emptyForm();
     const last = events[0];
-    setForm({
-      ...EMPTY_FORM,
-      location: last?.location ?? "",
-      maps_url: last?.maps_url ?? "",
-      price_eur: last?.price_eur === null || last?.price_eur === undefined ? "" : String(last.price_eur),
-      pay_on_day: last?.pay_on_day ?? true,
-      payment_instructions: last?.payment_instructions ?? "",
-    });
-    setCurrentStatus("draft");
-    setEditor({ kind: "new" });
+    if (last) {
+      // Dados práticos do último evento.
+      f.payment_instructions = last.payment_instructions ?? "";
+      const lp = partsOf(last.id)[0];
+      if (lp) { f.parts[0].location = lp.location ?? ""; f.parts[0].maps_url = lp.maps_url ?? ""; }
+    }
+    setForm(f);
+    setEditingStatus("draft");
+    setEditor("new");
   };
 
   const openEdit = async (ev: EventItem) => {
-    setForm(await formFromEvent(ev, true));
-    setCurrentStatus(ev.status);
-    setEditor({ kind: "edit", event: ev });
+    setForm(await formFromEvent(ev, false));
+    setEditingStatus(ev.status);
+    setEditor("edit");
   };
 
   const openDuplicate = async (ev: EventItem) => {
-    setForm(await formFromEvent(ev, false));
-    setCurrentStatus("draft");
-    setEditor({ kind: "duplicate", from: ev });
+    setForm(await formFromEvent(ev, true));
+    setEditingStatus("draft");
+    setEditor("duplicate");
   };
 
-  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => ({ ...f, [k]: v }));
+  // ---------- Edição do formulário ----------
+
+  const setField = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const setPart = (id: string, patch: Partial<PartForm>) =>
+    setForm((f) => ({ ...f, parts: f.parts.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
+  const setOption = (id: string, patch: Partial<OptionForm>) =>
+    setForm((f) => ({ ...f, options: f.options.map((o) => (o.id === id ? { ...o, ...patch } : o)) }));
+
+  const addPart = () => setForm((f) => ({ ...f, parts: [...f.parts, newPart()] }));
+  const removePart = (id: string) => setForm((f) => ({
+    ...f,
+    parts: f.parts.filter((p) => p.id !== id),
+    options: f.options.map((o) => ({ ...o, part_ids: o.part_ids.filter((x) => x !== id) })),
+  }));
+  const addOption = () => setForm((f) => ({ ...f, options: [...f.options, newOption()] }));
+  const removeOption = (id: string) => setForm((f) => ({ ...f, options: f.options.filter((o) => o.id !== id) }));
+  const moveOption = (id: string, dir: -1 | 1) => setForm((f) => {
+    const i = f.options.findIndex((o) => o.id === id);
+    const j = i + dir;
+    if (j < 0 || j >= f.options.length) return f;
+    const next = [...f.options];
+    [next[i], next[j]] = [next[j], next[i]];
+    return { ...f, options: next };
+  });
+  const toggleOptionPart = (optionId: string, partId: string) => setForm((f) => ({
+    ...f,
+    options: f.options.map((o) => (o.id !== optionId ? o : {
+      ...o,
+      part_ids: o.part_ids.includes(partId) ? o.part_ids.filter((x) => x !== partId) : [...o.part_ids, partId],
+    })),
+  }));
 
   const uploadImage = async (file: File | undefined) => {
     if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      toast.error("Use uma imagem JPG, PNG ou WEBP.");
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("A imagem tem mais de 5 MB.");
-      return;
-    }
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return toast.error("Use uma imagem JPG, PNG ou WEBP.");
+    if (file.size > 5 * 1024 * 1024) return toast.error("A imagem tem mais de 5 MB.");
     setUploadingImage(true);
     const ext = file.type.split("/")[1].replace("jpeg", "jpg");
-    const path = `${crypto.randomUUID()}.${ext}`;
+    const path = `${uuid()}.${ext}`;
     const { error } = await supabase.storage.from("event-images").upload(path, file, { contentType: file.type });
     setUploadingImage(false);
-    if (error) {
-      toast.error(errorText(error));
-      return;
-    }
-    set("image_url", supabase.storage.from("event-images").getPublicUrl(path).data.publicUrl);
+    if (error) return toast.error(errorText(error));
+    setField("image_url", supabase.storage.from("event-images").getPublicUrl(path).data.publicUrl);
   };
 
+  // ---------- Guardar ----------
+
   const save = async (status: EventStatus) => {
-    if (!editor) return;
-    if (!form.title.trim()) return toast.error("Indique o título.");
-    if (!form.date) return toast.error("Escolha a data do evento.");
-    if (!form.start_time) return toast.error("Indique a hora de início.");
+    const f = form;
+    if (!f.title.trim()) return toast.error("Indique o título.");
 
-    const start = new Date(`${form.date}T${form.start_time}`);
-    let end: Date | null = null;
-    if (form.end_time) {
-      end = new Date(`${form.date}T${form.end_time}`);
-      if (end <= start) end = new Date(end.getTime() + 24 * 60 * 60 * 1000); // acaba depois da meia-noite
+    const partsPayload = [];
+    for (const [i, p] of f.parts.entries()) {
+      const label = f.multi ? `"${p.name || `Parte ${i + 1}`}"` : "o evento";
+      if (f.multi && !p.name.trim()) return toast.error(`Dê um nome à parte ${i + 1}.`);
+      if (!p.date) return toast.error(`Escolha a data de ${label}.`);
+      if (!p.start_time) return toast.error(`Indique a hora de início de ${label}.`);
+      if (p.maps_url.trim() && !isHttps(p.maps_url)) return toast.error(`O link do mapa de ${label} tem de começar por https://`);
+      const cap = p.capacity.trim() === "" ? null : parseInt(p.capacity, 10);
+      if (cap !== null && (Number.isNaN(cap) || cap < 1)) return toast.error(`Número de vagas inválido em ${label}.`);
+      const start = new Date(`${p.date}T${p.start_time}`);
+      let end: Date | null = null;
+      if (p.end_time) {
+        end = new Date(`${p.date}T${p.end_time}`);
+        if (end <= start) end = new Date(end.getTime() + 24 * 60 * 60 * 1000);
+      }
+      const repeatUntil = p.recurrence === "weekly" ? (p.repeat_until || endOfMonth(start.toISOString())) : "";
+      if (p.recurrence === "weekly" && repeatUntil < p.date) return toast.error(`"Repetir até" tem de ser depois da primeira data de ${label}.`);
+      partsPayload.push({
+        id: p.id,
+        name: f.multi ? p.name.trim() : "Evento",
+        starts_at: start.toISOString(),
+        ends_at: end ? end.toISOString() : "",
+        recurrence: p.recurrence,
+        repeat_until: repeatUntil,
+        location: p.location.trim(),
+        maps_url: p.maps_url.trim(),
+        capacity: cap === null ? "" : String(cap),
+        sort_order: i,
+        private_info: p.private_info.trim(),
+      });
     }
-    if (form.registration_deadline && new Date(form.registration_deadline) > start) {
-      return toast.error("O prazo de inscrição tem de ser antes do início do evento.");
-    }
-    const mapsUrl = form.maps_url.trim();
-    if (mapsUrl && !/^https:\/\/\S+$/i.test(mapsUrl)) {
-      return toast.error("O link do mapa tem de começar por https://");
-    }
-    const price = form.price_eur.trim() === "" ? null : Number(form.price_eur.replace(",", "."));
-    if (price !== null && (Number.isNaN(price) || price < 0)) return toast.error("Preço inválido.");
-    const capacity = form.capacity.trim() === "" ? null : parseInt(form.capacity, 10);
-    if (capacity !== null && (Number.isNaN(capacity) || capacity < 1)) return toast.error("Número de vagas inválido.");
 
-    const payload = {
-      title: form.title.trim(),
-      description: form.description.trim(),
-      starts_at: start.toISOString(),
-      ends_at: end ? end.toISOString() : null,
-      location: form.location.trim() || null,
-      maps_url: mapsUrl || null,
-      price_eur: price,
-      pay_on_day: form.pay_on_day,
-      payment_instructions: form.payment_instructions.trim() || null,
-      capacity,
-      registration_deadline: fromLocalInput(form.registration_deadline),
-      image_url: form.image_url.trim() || null,
-      status,
-    };
+    const optionsPayload = [];
+    for (const [i, o] of f.options.entries()) {
+      const label = f.multi ? `"${o.name || `Opção ${i + 1}`}"` : "a inscrição";
+      if (f.multi && !o.name.trim()) return toast.error(`Dê um nome à opção ${i + 1}.`);
+      const price = o.price_eur.trim() === "" ? null : Number(o.price_eur.replace(",", "."));
+      if (price !== null && (Number.isNaN(price) || price < 0)) return toast.error(`Preço inválido em ${label}.`);
+      const partIds = f.multi ? o.part_ids : [f.parts[0].id];
+      if (partIds.length === 0) return toast.error(`Escolha o que a opção ${label} inclui.`);
+      optionsPayload.push({
+        id: o.id,
+        name: f.multi ? o.name.trim() : "Inscrição",
+        description: o.description.trim(),
+        price_eur: price === null ? "" : String(price),
+        pay_on_day: o.pay_on_day,
+        active: o.active,
+        sort_order: i,
+        part_ids: partIds,
+      });
+    }
+    if (optionsPayload.length === 0) return toast.error("Crie pelo menos uma opção de inscrição.");
+
+    const firstStart = Math.min(...partsPayload.map((p) => +new Date(p.starts_at)));
+    if (f.registration_deadline && +new Date(f.registration_deadline) > firstStart) {
+      return toast.error("O prazo de inscrição tem de ser antes da primeira sessão.");
+    }
 
     setSaving(true);
-    let eventId: string;
-    if (editor.kind === "edit") {
-      eventId = editor.event.id;
-      const { error } = await supabase.from("events" as never).update(payload as never).eq("id", eventId);
-      if (error) { setSaving(false); return toast.error(errorText(error)); }
-    } else {
-      const { data, error } = await supabase
-        .from("events" as never)
-        .insert(payload as never)
-        .select("id")
-        .single();
-      if (error) { setSaving(false); return toast.error(errorText(error)); }
-      eventId = (data as { id: string }).id;
-    }
-
-    const { error: infoErr } = await supabase
-      .from("event_private_info" as never)
-      .upsert({ event_id: eventId, info: form.private_info.trim() } as never);
+    const { error } = await supabase.rpc("admin_save_event" as never, {
+      _event: {
+        id: f.id,
+        title: f.title.trim(),
+        description: f.description.trim(),
+        payment_instructions: f.payment_instructions.trim(),
+        registration_deadline: f.registration_deadline ? new Date(f.registration_deadline).toISOString() : "",
+        image_url: f.image_url.trim(),
+        status,
+      },
+      _parts: partsPayload,
+      _options: optionsPayload,
+    } as never);
     setSaving(false);
-    if (infoErr) toast.error(`Evento guardado, mas a informação para inscritos falhou: ${errorText(infoErr)}`);
-    else toast.success(status === "published" ? "Evento publicado." : "Evento guardado.");
-
+    if (error) return toast.error(errorText(error));
+    toast.success(status === "published" ? "Evento publicado." : "Evento guardado.");
     setEditor(null);
-    await loadEvents();
+    load();
   };
 
   const setStatus = async (ev: EventItem, status: EventStatus) => {
     const { error } = await supabase.from("events" as never).update({ status } as never).eq("id", ev.id);
     if (error) return toast.error(errorText(error));
     toast.success(`Evento ${EVENT_STATUS_LABELS[status].toLowerCase()}.`);
-    loadEvents();
+    load();
   };
 
   const deleteEvent = async (ev: EventItem) => {
-    if (ev.seats_taken > 0) {
-      toast.error("Este evento tem inscrições. Cancele-o em vez de o apagar.");
-      return;
-    }
+    if ((regCounts[ev.id] ?? 0) > 0) return toast.error("Este evento tem inscrições. Cancele-o em vez de o apagar.");
     if (!window.confirm(`Apagar definitivamente "${ev.title}"?`)) return;
     const { error } = await supabase.from("events" as never).delete().eq("id", ev.id);
     if (error) return toast.error(errorText(error));
     toast.success("Evento apagado.");
-    loadEvents();
+    load();
   };
 
   // ---------- Inscrições ----------
 
-  const openRegs = (ev: EventItem) => {
+  const openRegs = async (ev: EventItem) => {
     setSelected(ev);
     setFilter("all");
-    loadRegs(ev);
+    setPartFilter("all");
+    setRegsLoading(true);
+    const { data: rows, error } = await supabase
+      .from("event_registrations" as never)
+      .select("*")
+      .eq("event_id", ev.id)
+      .order("created_at", { ascending: true });
+    if (error) toast.error(errorText(error));
+    else setRegs((rows ?? []) as unknown as Registration[]);
+    setRegsLoading(false);
   };
 
   const updateReg = async (reg: Registration, patch: Partial<Registration>, msg: string) => {
@@ -297,21 +404,15 @@ const AdminEvents = () => {
 
   const markPaid = (reg: Registration) =>
     updateReg(reg, { payment_status: "paid", rejection_reason: null }, `${reg.full_name}: pagamento confirmado.`);
-
   const unmarkPaid = (reg: Registration) =>
-    updateReg(
-      reg,
-      { payment_status: reg.proof_path ? "proof_submitted" : "unpaid" },
-      `${reg.full_name}: pagamento desmarcado.`,
-    );
+    updateReg(reg, { payment_status: reg.proof_path ? "proof_submitted" : "unpaid" }, `${reg.full_name}: pagamento desmarcado.`);
+  const changeOption = (reg: Registration, optionId: string) =>
+    updateReg(reg, { option_id: optionId }, `${reg.full_name}: opção alterada para "${optionById[optionId]?.name}".`);
 
   const submitReject = async () => {
     if (!rejecting) return;
-    await updateReg(
-      rejecting,
-      { payment_status: "proof_rejected", rejection_reason: rejectReason.trim() || null },
-      "Comprovativo recusado. A pessoa continua inscrita.",
-    );
+    await updateReg(rejecting, { payment_status: "proof_rejected", rejection_reason: rejectReason.trim() || null },
+      "Comprovativo recusado. A pessoa continua inscrita.");
     setRejecting(null);
     setRejectReason("");
   };
@@ -331,38 +432,52 @@ const AdminEvents = () => {
     try { await openProof(path); } catch (err) { toast.error(errorText(err)); }
   };
 
+  const regHasPart = (r: Registration, partId: string) => optionById[r.option_id]?.part_ids.includes(partId);
+
+  const visibleRegs = regs.filter((r) =>
+    (filter === "all" || r.payment_status === filter) && (partFilter === "all" || regHasPart(r, partFilter)));
+
   const exportCsv = () => {
     if (!selected) return;
-    const header = ["Nome", "Email", "Telemóvel", "Pagamento", "Observações", "Inscrito em", "Comprovativo enviado em"];
-    const lines = regs.map((r) => [
-      r.full_name, r.email, r.phone, PAYMENT_LABELS[r.payment_status], r.notes ?? "",
-      fmtShort(r.created_at), r.proof_uploaded_at ? fmtShort(r.proof_uploaded_at) : "",
-    ].map(csvCell).join(";"));
+    const header = ["Nome", "Email", "Telemóvel", "Opção", "Valor", "Pagamento", "Observações", "Inscrito em", "Comprovativo enviado em"];
+    const lines = visibleRegs.map((r) => {
+      const o = optionById[r.option_id];
+      return [
+        r.full_name, r.email, r.phone, o?.name ?? "", o?.price_eur ?? "", PAYMENT_LABELS[r.payment_status], r.notes ?? "",
+        fmtShort(r.created_at), r.proof_uploaded_at ? fmtShort(r.proof_uploaded_at) : "",
+      ].map(csvCell).join(";");
+    });
     const csv = "﻿" + [header.map(csvCell).join(";"), ...lines].join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
-    const date = localDate(new Date(selected.starts_at));
+    const partName = partFilter === "all" ? "" : `-${partsById[partFilter]?.name ?? ""}`;
     a.href = url;
-    a.download = `inscritos-${date}-${selected.title.toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 40)}.csv`;
+    a.download = `inscritos-${localDate(new Date(selected.starts_at))}-${(selected.title + partName).toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 50)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const counts = useMemo(() => {
-    const c: Record<string, number> = { all: regs.length };
-    for (const r of regs) c[r.payment_status] = (c[r.payment_status] ?? 0) + 1;
+    const c: Record<string, number> = { all: 0 };
+    for (const r of regs) {
+      if (partFilter !== "all" && !regHasPart(r, partFilter)) continue;
+      c.all += 1;
+      c[r.payment_status] = (c[r.payment_status] ?? 0) + 1;
+    }
     return c;
-  }, [regs]);
-
-  const visibleRegs = filter === "all" ? regs : regs.filter((r) => r.payment_status === filter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [regs, partFilter, optionById]);
 
   // ---------- Vista: inscrições de um evento ----------
   if (selected) {
+    const evParts = partsOf(selected.id);
+    const evOptions = optionsOf(selected.id);
+    const total = counts.all;
     return (
       <section className="rounded-2xl border border-border bg-card p-6">
         <button
           type="button"
-          onClick={() => { setSelected(null); loadEvents(); }}
+          onClick={() => { setSelected(null); load(); }}
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4"
         >
           <ArrowLeft className="w-4 h-4" /> Todos os eventos
@@ -371,15 +486,32 @@ const AdminEvents = () => {
           <div>
             <h2 className="font-serif text-2xl">{selected.title}</h2>
             <p className="text-sm text-muted-foreground">
-              {fmtShort(selected.starts_at)} · {counts.all} {counts.all === 1 ? "inscrito" : "inscritos"}
-              {selected.capacity !== null && ` de ${selected.capacity} vagas`}
-              {` · ${counts.paid ?? 0} pagos`}
+              {fmtShort(selected.starts_at)} · {total} {total === 1 ? "inscrito" : "inscritos"} · {counts.paid ?? 0} pagos
             </p>
           </div>
-          <Button variant="outline" size="sm" className="rounded-full" onClick={exportCsv} disabled={regs.length === 0}>
+          <Button variant="outline" size="sm" className="rounded-full" onClick={exportCsv} disabled={visibleRegs.length === 0}>
             <Download className="w-4 h-4" /> Exportar CSV
           </Button>
         </div>
+
+        {evParts.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-3">
+            <span className="text-xs text-muted-foreground mr-1">Parte:</span>
+            {[{ id: "all", name: "Todas" }, ...evParts].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPartFilter(p.id)}
+                className={`text-xs px-3 py-1.5 rounded-full border transition-smooth ${
+                  partFilter === p.id ? "bg-foreground text-background border-foreground" : "border-border hover:bg-muted"
+                }`}
+              >
+                {p.name}
+                {p.id !== "all" && ` (${regs.filter((r) => regHasPart(r, p.id)).length}${(p as EventPart).capacity ? `/${(p as EventPart).capacity}` : ""})`}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-1.5 mb-5">
           {(["all", "proof_submitted", "unpaid", "paid", "proof_rejected"] as const).map((s) => (
@@ -402,67 +534,75 @@ const AdminEvents = () => {
           <p className="text-sm text-muted-foreground py-8 text-center">Sem inscrições.</p>
         ) : (
           <ul className="divide-y divide-border">
-            {visibleRegs.map((r) => (
-              <li key={r.id} className="py-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-medium">{r.full_name}</p>
-                    <p className="text-sm text-muted-foreground break-all">
-                      <a href={`mailto:${r.email}`} className="hover:text-foreground">{r.email}</a>
-                      {" · "}
-                      <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="hover:text-foreground">{r.phone}</a>
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Inscrito em {fmtShort(r.created_at)}
-                      {r.proof_uploaded_at && ` · comprovativo em ${fmtShort(r.proof_uploaded_at)}`}
-                    </p>
+            {visibleRegs.map((r) => {
+              const o = optionById[r.option_id];
+              return (
+                <li key={r.id} className="py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium">{r.full_name}</p>
+                      <p className="text-sm text-muted-foreground break-all">
+                        <a href={`mailto:${r.email}`} className="hover:text-foreground">{r.email}</a>
+                        {" · "}
+                        <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="hover:text-foreground">{r.phone}</a>
+                      </p>
+                      <p className="text-sm mt-1">
+                        <span className="font-medium">{o?.name}</span>
+                        {o && fmtPrice(o.price_eur) && <span className="text-muted-foreground"> · {fmtPrice(o.price_eur)}</span>}
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Inscrito em {fmtShort(r.created_at)}
+                        {r.proof_uploaded_at && ` · comprovativo em ${fmtShort(r.proof_uploaded_at)}`}
+                      </p>
+                    </div>
+                    <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${PAYMENT_CLASSES[r.payment_status]}`}>
+                      {PAYMENT_LABELS[r.payment_status]}
+                    </span>
                   </div>
-                  <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${PAYMENT_CLASSES[r.payment_status]}`}>
-                    {PAYMENT_LABELS[r.payment_status]}
-                  </span>
-                </div>
-                {r.notes && <p className="text-sm mt-2 whitespace-pre-line bg-muted/50 rounded-lg px-3 py-2">{r.notes}</p>}
-                {r.payment_status === "proof_rejected" && r.rejection_reason && (
-                  <p className="text-xs text-destructive mt-2">Motivo: {r.rejection_reason}</p>
-                )}
-                <div className="flex flex-wrap gap-1.5 mt-3">
-                  {r.proof_path && (
-                    <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => viewProof(r.proof_path!)}>
-                      <FileText className="w-3.5 h-3.5" /> Comprovativo
-                    </Button>
+                  {r.notes && <p className="text-sm mt-2 whitespace-pre-line bg-muted/50 rounded-lg px-3 py-2">{r.notes}</p>}
+                  {r.payment_status === "proof_rejected" && r.rejection_reason && (
+                    <p className="text-xs text-destructive mt-2">Motivo: {r.rejection_reason}</p>
                   )}
-                  {r.payment_status !== "paid" ? (
-                    <Button size="sm" className="rounded-full h-8" disabled={busyReg === r.id} onClick={() => markPaid(r)}>
-                      <Check className="w-3.5 h-3.5" /> Marcar como pago
+                  <div className="flex flex-wrap items-center gap-1.5 mt-3">
+                    {r.proof_path && (
+                      <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => viewProof(r.proof_path!)}>
+                        <FileText className="w-3.5 h-3.5" /> Comprovativo
+                      </Button>
+                    )}
+                    {r.payment_status !== "paid" ? (
+                      <Button size="sm" className="rounded-full h-8" disabled={busyReg === r.id} onClick={() => markPaid(r)}>
+                        <Check className="w-3.5 h-3.5" /> Marcar como pago
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="ghost" className="rounded-full h-8" disabled={busyReg === r.id} onClick={() => unmarkPaid(r)}>
+                        <Undo2 className="w-3.5 h-3.5" /> Desmarcar pago
+                      </Button>
+                    )}
+                    {r.payment_status === "proof_submitted" && (
+                      <Button size="sm" variant="outline" className="rounded-full h-8" disabled={busyReg === r.id}
+                        onClick={() => { setRejecting(r); setRejectReason(""); }}>
+                        <X className="w-3.5 h-3.5" /> Recusar comprovativo
+                      </Button>
+                    )}
+                    {evOptions.length > 1 && (
+                      <select
+                        aria-label="Mudar opção"
+                        value={r.option_id}
+                        disabled={busyReg === r.id}
+                        onChange={(e) => changeOption(r, e.target.value)}
+                        className="h-8 rounded-full border border-input bg-background px-3 text-xs"
+                      >
+                        {evOptions.map((x) => <option key={x.id} value={x.id}>{x.name}{x.active ? "" : " (escondida)"}</option>)}
+                      </select>
+                    )}
+                    <Button size="sm" variant="ghost" className="rounded-full h-8 text-destructive hover:text-destructive ml-auto"
+                      disabled={busyReg === r.id} onClick={() => removeReg(r)}>
+                      <Trash2 className="w-3.5 h-3.5" /> Remover
                     </Button>
-                  ) : (
-                    <Button size="sm" variant="ghost" className="rounded-full h-8" disabled={busyReg === r.id} onClick={() => unmarkPaid(r)}>
-                      <Undo2 className="w-3.5 h-3.5" /> Desmarcar pago
-                    </Button>
-                  )}
-                  {r.payment_status === "proof_submitted" && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="rounded-full h-8"
-                      disabled={busyReg === r.id}
-                      onClick={() => { setRejecting(r); setRejectReason(""); }}
-                    >
-                      <X className="w-3.5 h-3.5" /> Recusar comprovativo
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="rounded-full h-8 text-destructive hover:text-destructive ml-auto"
-                    disabled={busyReg === r.id}
-                    onClick={() => removeReg(r)}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Remover
-                  </Button>
-                </div>
-              </li>
-            ))}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
 
@@ -471,15 +611,11 @@ const AdminEvents = () => {
             <DialogHeader>
               <DialogTitle>Recusar comprovativo</DialogTitle>
               <DialogDescription>
-                {rejecting?.full_name} continua inscrito. O motivo aparece à pessoa, que pode enviar outro comprovativo ou pagar no dia.
+                {rejecting?.full_name} continua inscrito. O motivo aparece à pessoa, que pode enviar outro comprovativo.
               </DialogDescription>
             </DialogHeader>
-            <Textarea
-              rows={3}
-              placeholder="Ex.: o valor do comprovativo não corresponde ao preço do evento."
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-            />
+            <Textarea rows={3} placeholder="Ex.: o valor do comprovativo não corresponde ao preço da opção."
+              value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
             <DialogFooter>
               <Button variant="ghost" onClick={() => setRejecting(null)}>Voltar</Button>
               <Button variant="destructive" onClick={submitReject} disabled={busyReg === rejecting?.id}>Recusar</Button>
@@ -490,10 +626,101 @@ const AdminEvents = () => {
     );
   }
 
-  // ---------- Vista: lista de eventos ----------
-  const editorTitle =
-    editor?.kind === "edit" ? "Editar evento" : editor?.kind === "duplicate" ? "Duplicar evento" : "Novo evento";
+  // ---------- Editor: blocos ----------
 
+  const PartFields = ({ p, index }: { p: PartForm; index: number }) => {
+    const weekday = p.date ? WEEKDAYS_PLURAL[new Date(`${p.date}T12:00`).getDay()] : null;
+    const preview = p.date && p.start_time
+      ? describePartSchedule({
+          id: p.id, event_id: "", name: p.name, sort_order: 0, location: null, maps_url: null, capacity: null,
+          starts_at: new Date(`${p.date}T${p.start_time}`).toISOString(),
+          ends_at: p.end_time ? new Date(`${p.date}T${p.end_time}`).toISOString() : null,
+          recurrence: p.recurrence,
+          repeat_until: p.recurrence === "weekly" ? (p.repeat_until || endOfMonth(`${p.date}T12:00`)) : null,
+        })
+      : null;
+    return (
+      <div className="grid gap-3 sm:grid-cols-6">
+        {form.multi && (
+          <div className="sm:col-span-6 flex items-end gap-2">
+            <div className="flex-1 space-y-1.5">
+              <Label htmlFor={`pn-${p.id}`}>Nome da parte *</Label>
+              <Input id={`pn-${p.id}`} placeholder="Ex.: Curso presencial, Curso online, Meditações online"
+                value={p.name} onChange={(e) => setPart(p.id, { name: e.target.value })} />
+            </div>
+            {form.parts.length > 1 && (
+              <Button type="button" variant="ghost" size="icon" className="text-destructive" title="Apagar parte"
+                onClick={() => removePart(p.id)}>
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            )}
+          </div>
+        )}
+        <div className="sm:col-span-2 space-y-1.5">
+          <Label htmlFor={`pd-${p.id}`}>{p.recurrence === "weekly" ? "Primeira data *" : "Data *"}</Label>
+          <Input id={`pd-${p.id}`} type="date" value={p.date} onChange={(e) => setPart(p.id, { date: e.target.value })}
+            className={editor === "duplicate" && !p.date ? "ring-2 ring-primary" : ""} autoFocus={editor === "duplicate" && index === 0} />
+        </div>
+        <div className="sm:col-span-2 space-y-1.5">
+          <Label htmlFor={`ps-${p.id}`}>Começa às *</Label>
+          <Input id={`ps-${p.id}`} type="time" value={p.start_time} onChange={(e) => setPart(p.id, { start_time: e.target.value })} />
+        </div>
+        <div className="sm:col-span-2 space-y-1.5">
+          <Label htmlFor={`pe-${p.id}`}>Termina às</Label>
+          <Input id={`pe-${p.id}`} type="time" value={p.end_time} onChange={(e) => setPart(p.id, { end_time: e.target.value })} />
+        </div>
+        {form.multi && (
+          <div className="sm:col-span-6 flex flex-wrap items-center gap-3 rounded-lg bg-muted/50 px-3 py-2">
+            <Switch id={`pw-${p.id}`} checked={p.recurrence === "weekly"}
+              onCheckedChange={(v) => setPart(p.id, { recurrence: v ? "weekly" : "none" })} />
+            <Label htmlFor={`pw-${p.id}`} className="cursor-pointer font-normal">
+              Repete todas as semanas{weekday ? ` (${weekday})` : ""}
+            </Label>
+            {p.recurrence === "weekly" && (
+              <div className="flex items-center gap-2 ml-auto">
+                <Label htmlFor={`pu-${p.id}`} className="font-normal text-xs whitespace-nowrap">até</Label>
+                <Input id={`pu-${p.id}`} type="date" className="h-8 w-40" value={p.repeat_until}
+                  placeholder="fim do mês" onChange={(e) => setPart(p.id, { repeat_until: e.target.value })} />
+              </div>
+            )}
+          </div>
+        )}
+        {preview && (
+          <p className="sm:col-span-6 text-xs text-muted-foreground first-letter:uppercase -mt-1">{preview}</p>
+        )}
+        <div className="sm:col-span-4 space-y-1.5">
+          <Label htmlFor={`pl-${p.id}`}>Local</Label>
+          <Input id={`pl-${p.id}`} placeholder="Ex.: Lisboa, ou Online (Zoom)" value={p.location}
+            onChange={(e) => setPart(p.id, { location: e.target.value })} />
+        </div>
+        <div className="sm:col-span-2 space-y-1.5">
+          <Label htmlFor={`pc-${p.id}`}>Vagas</Label>
+          <Input id={`pc-${p.id}`} inputMode="numeric" placeholder="Sem limite" value={p.capacity}
+            onChange={(e) => setPart(p.id, { capacity: e.target.value })} />
+        </div>
+        <div className="sm:col-span-6 space-y-1.5">
+          <Label htmlFor={`pm-${p.id}`}>Link do Google Maps</Label>
+          <Input id={`pm-${p.id}`} type="url" inputMode="url" placeholder="https://maps.app.goo.gl/..." value={p.maps_url}
+            onChange={(e) => setPart(p.id, { maps_url: e.target.value })} />
+          {p.maps_url.trim() && isHttps(p.maps_url) && (
+            <a href={p.maps_url.trim()} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">Testar link</a>
+          )}
+        </div>
+        <div className="sm:col-span-6 space-y-1.5">
+          <Label htmlFor={`pi-${p.id}`}>Link Zoom / informação para inscritos</Label>
+          <Textarea id={`pi-${p.id}`} rows={2} placeholder="Ex.: link Zoom, morada exacta, o que trazer."
+            value={p.private_info} onChange={(e) => setPart(p.id, { private_info: e.target.value })} />
+          <p className="text-xs text-muted-foreground">
+            Só aparece a quem tem {form.multi ? "esta parte na sua opção" : "inscrição"}, a partir do dia anterior à primeira sessão.
+          </p>
+        </div>
+      </div>
+    );
+  };
+
+  const editorTitle = editor === "edit" ? "Editar evento" : editor === "duplicate" ? "Duplicar evento" : "Novo evento";
+
+  // ---------- Vista: lista de eventos ----------
   return (
     <section className="rounded-2xl border border-border bg-card p-6">
       <div className="flex items-center gap-3 mb-6">
@@ -517,15 +744,17 @@ const AdminEvents = () => {
         <ul className="divide-y divide-border">
           {events.map((ev) => {
             const past = new Date(ev.starts_at).getTime() < Date.now();
+            const n = regCounts[ev.id] ?? 0;
+            const nOpt = optionsOf(ev.id).length;
             return (
               <li key={ev.id} className="py-4">
                 <div className={`flex flex-wrap items-start justify-between gap-2 ${past ? "opacity-60" : ""}`}>
                   <div className="min-w-0">
                     <p className="font-medium">{ev.title}</p>
                     <p className="text-sm text-muted-foreground">
-                      {fmtShort(ev.starts_at)}{past && " · já decorreu"}
-                      {fmtPrice(ev.price_eur) && ` · ${fmtPrice(ev.price_eur)}`}
-                      {` · ${ev.seats_taken}${ev.capacity !== null ? `/${ev.capacity}` : ""} inscritos`}
+                      {fmtShort(ev.starts_at)}{past && " · já começou"}
+                      {nOpt > 1 && ` · ${nOpt} opções`}
+                      {` · ${n} ${n === 1 ? "inscrito" : "inscritos"}`}
                     </p>
                   </div>
                   <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${EVENT_STATUS_CLASSES[ev.status]}`}>
@@ -542,33 +771,25 @@ const AdminEvents = () => {
                   <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => openDuplicate(ev)}>
                     <Copy className="w-3.5 h-3.5" /> Duplicar
                   </Button>
-                  {ev.status === "draft" && !past && (
+                  {ev.status === "draft" && (
                     <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => setStatus(ev, "published")}>
                       <Eye className="w-3.5 h-3.5" /> Publicar
                     </Button>
                   )}
-                  {ev.status === "published" && !past && (
+                  {ev.status === "published" && (
                     <>
                       <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => setStatus(ev, "draft")}>
                         <EyeOff className="w-3.5 h-3.5" /> Ocultar
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="rounded-full h-8 text-destructive hover:text-destructive"
-                        onClick={() => window.confirm(`Cancelar "${ev.title}"? Os inscritos vão ver o evento como cancelado.`) && setStatus(ev, "cancelled")}
-                      >
+                      <Button size="sm" variant="ghost" className="rounded-full h-8 text-destructive hover:text-destructive"
+                        onClick={() => window.confirm(`Cancelar "${ev.title}"? Os inscritos vão ver o evento como cancelado.`) && setStatus(ev, "cancelled")}>
                         <Ban className="w-3.5 h-3.5" /> Cancelar evento
                       </Button>
                     </>
                   )}
-                  {ev.seats_taken === 0 && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="rounded-full h-8 text-destructive hover:text-destructive ml-auto"
-                      onClick={() => deleteEvent(ev)}
-                    >
+                  {n === 0 && (
+                    <Button size="sm" variant="ghost" className="rounded-full h-8 text-destructive hover:text-destructive ml-auto"
+                      onClick={() => deleteEvent(ev)}>
                       <Trash2 className="w-3.5 h-3.5" /> Apagar
                     </Button>
                   )}
@@ -581,20 +802,19 @@ const AdminEvents = () => {
 
       {/* ---------- Editor ---------- */}
       <Dialog open={!!editor} onOpenChange={(o) => !o && !saving && setEditor(null)}>
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editorTitle}</DialogTitle>
             <DialogDescription>
-              {editor?.kind === "duplicate"
-                ? "Copiámos tudo do evento anterior. Escolha a nova data e ajuste o que for preciso."
-                : editor?.kind === "new" && events.length > 0
-                  ? "O local, o preço e as instruções de pagamento vêm do último evento. Altere se precisar."
-                  : "As pessoas só vêem o evento depois de publicado."}
+              {editor === "duplicate"
+                ? "Copiámos tudo do evento anterior (opções, preços e links). Escolha as novas datas."
+                : "As pessoas só vêem o evento depois de publicado."}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid gap-4 sm:grid-cols-6">
-            <div className="sm:col-span-6 space-y-1.5">
+          <div className="space-y-6">
+            {/* Foto de capa */}
+            <div className="space-y-1.5">
               <Label>Foto de capa</Label>
               {form.image_url ? (
                 <div className="relative rounded-xl overflow-hidden border border-border">
@@ -603,167 +823,190 @@ const AdminEvents = () => {
                     <label className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-background/90 backdrop-blur border border-border hover:bg-background cursor-pointer">
                       {uploadingImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
                       Trocar
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }}
-                      />
+                      <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden"
+                        onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }} />
                     </label>
-                    <button
-                      type="button"
-                      className="text-xs font-medium px-3 py-1.5 rounded-full bg-background/90 backdrop-blur border border-border hover:text-destructive"
-                      onClick={() => set("image_url", "")}
-                    >
+                    <button type="button" onClick={() => setField("image_url", "")}
+                      className="text-xs font-medium px-3 py-1.5 rounded-full bg-background/90 backdrop-blur border border-border hover:text-destructive">
                       Remover
                     </button>
                   </div>
                 </div>
               ) : (
-                <label className="flex flex-col items-center justify-center gap-2 h-32 rounded-xl border-2 border-dashed border-border hover:border-primary/50 hover:bg-muted/40 cursor-pointer text-sm text-muted-foreground transition-smooth">
+                <label className="flex flex-col items-center justify-center gap-2 h-28 rounded-xl border-2 border-dashed border-border hover:border-primary/50 hover:bg-muted/40 cursor-pointer text-sm text-muted-foreground transition-smooth">
                   {uploadingImage ? <Loader2 className="w-5 h-5 animate-spin" /> : <ImagePlus className="w-5 h-5" />}
                   {uploadingImage ? "A enviar..." : "Escolher foto de capa (JPG, PNG ou WEBP, até 5 MB)"}
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }}
-                  />
+                  <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden"
+                    onChange={(e) => { uploadImage(e.target.files?.[0]); e.target.value = ""; }} />
                 </label>
               )}
-              <p className="text-xs text-muted-foreground">Fica melhor uma foto horizontal (por exemplo 1600 x 900).</p>
             </div>
 
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label htmlFor="ev-title">Título *</Label>
-              <Input id="ev-title" value={form.title} onChange={(e) => set("title", e.target.value)} />
-            </div>
-
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="ev-date">Data *</Label>
-              <Input
-                id="ev-date"
-                type="date"
-                value={form.date}
-                onChange={(e) => set("date", e.target.value)}
-                className={editor?.kind === "duplicate" && !form.date ? "ring-2 ring-primary" : ""}
-                autoFocus={editor?.kind === "duplicate"}
-              />
-            </div>
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="ev-start">Começa às *</Label>
-              <Input id="ev-start" type="time" value={form.start_time} onChange={(e) => set("start_time", e.target.value)} />
-            </div>
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="ev-end">Termina às</Label>
-              <Input id="ev-end" type="time" value={form.end_time} onChange={(e) => set("end_time", e.target.value)} />
-            </div>
-
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label htmlFor="ev-loc">Local</Label>
-              <Input
-                id="ev-loc"
-                placeholder="Ex.: Lisboa, ou Online"
-                value={form.location}
-                onChange={(e) => set("location", e.target.value)}
-              />
-            </div>
-
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label htmlFor="ev-maps">Link do Google Maps</Label>
-              <Input
-                id="ev-maps"
-                type="url"
-                inputMode="url"
-                placeholder="https://maps.app.goo.gl/..."
-                value={form.maps_url}
-                onChange={(e) => set("maps_url", e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                No Google Maps, procure o local, carregue em "Partilhar" e depois em "Copiar link".
-                {form.maps_url.trim() && /^https:\/\//i.test(form.maps_url.trim()) && (
-                  <> · <a href={form.maps_url.trim()} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Testar link</a></>
-                )}
-              </p>
-            </div>
-
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label htmlFor="ev-desc">Descrição</Label>
-              <Textarea id="ev-desc" rows={4} value={form.description} onChange={(e) => set("description", e.target.value)} />
-            </div>
-
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="ev-price">Preço (€)</Label>
-              <Input
-                id="ev-price"
-                inputMode="decimal"
-                placeholder="0 = gratuito"
-                value={form.price_eur}
-                onChange={(e) => set("price_eur", e.target.value)}
-              />
-            </div>
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="ev-cap">Vagas</Label>
-              <Input
-                id="ev-cap"
-                inputMode="numeric"
-                placeholder="Sem limite"
-                value={form.capacity}
-                onChange={(e) => set("capacity", e.target.value)}
-              />
-            </div>
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="ev-deadline">Inscrições até</Label>
-              <Input
-                id="ev-deadline"
-                type="datetime-local"
-                value={form.registration_deadline}
-                onChange={(e) => set("registration_deadline", e.target.value)}
-              />
-            </div>
-
-            <div className="sm:col-span-6 flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
-              <div>
-                <Label htmlFor="ev-payday" className="cursor-pointer">Aceita pagamento no dia</Label>
-                <p className="text-xs text-muted-foreground">Se estiver ligado, as pessoas vêem que podem pagar no próprio evento.</p>
+            <div className="grid gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="ev-title">Título *</Label>
+                <Input id="ev-title" value={form.title} onChange={(e) => setField("title", e.target.value)} />
               </div>
-              <Switch id="ev-payday" checked={form.pay_on_day} onCheckedChange={(v) => set("pay_on_day", v)} />
+              <div className="space-y-1.5">
+                <Label htmlFor="ev-desc">Descrição</Label>
+                <Textarea id="ev-desc" rows={4} value={form.description} onChange={(e) => setField("description", e.target.value)} />
+              </div>
             </div>
 
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label htmlFor="ev-pay">Instruções de pagamento antecipado</Label>
-              <Textarea
-                id="ev-pay"
-                rows={3}
-                placeholder={"Ex.: MB WAY para 9XX XXX XXX ou transferência para o IBAN PT50 ...\nIndique o seu nome no descritivo."}
-                value={form.payment_instructions}
-                onChange={(e) => set("payment_instructions", e.target.value)}
+            {/* Modo */}
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
+              <div>
+                <Label htmlFor="ev-multi" className="cursor-pointer flex items-center gap-2">
+                  <Layers className="w-4 h-4" /> Várias partes e opções de inscrição
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Para eventos com curso, sessões online, meditações semanais e packs com preços diferentes.
+                </p>
+              </div>
+              <Switch
+                id="ev-multi"
+                checked={form.multi}
+                disabled={form.multi && (form.parts.length > 1 || form.options.length > 1)}
+                onCheckedChange={(v) => setForm((f) => ({
+                  ...f,
+                  multi: v,
+                  parts: f.parts.map((p, i) => (v && i === 0 && p.name === "Evento" ? { ...p, name: "" } : p)),
+                  options: f.options.map((o, i) => (v && i === 0 && o.name === "Inscrição" ? { ...o, name: "" } : o)),
+                }))}
               />
             </div>
-            <div className="sm:col-span-6 space-y-1.5">
-              <Label htmlFor="ev-private">Informação só para inscritos</Label>
-              <Textarea
-                id="ev-private"
-                rows={2}
-                placeholder="Ex.: link da sessão online, morada exacta, o que trazer."
-                value={form.private_info}
-                onChange={(e) => set("private_info", e.target.value)}
-              />
+
+            {/* Partes */}
+            {form.multi ? (
+              <div className="space-y-3">
+                <div>
+                  <h3 className="font-medium">Partes do evento</h3>
+                  <p className="text-xs text-muted-foreground">As actividades, cada uma com a sua data, local, vagas e link.</p>
+                </div>
+                {form.parts.map((p, i) => (
+                  <div key={p.id} className="rounded-xl border border-border p-4">
+                    {PartFields({ p, index: i })}
+                  </div>
+                ))}
+                <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={addPart}>
+                  <Plus className="w-4 h-4" /> Acrescentar parte
+                </Button>
+              </div>
+            ) : (
+              PartFields({ p: form.parts[0], index: 0 })
+            )}
+
+            {/* Opções */}
+            {form.multi ? (
+              <div className="space-y-3">
+                <div>
+                  <h3 className="font-medium">Opções de inscrição</h3>
+                  <p className="text-xs text-muted-foreground">O que as pessoas escolhem, com o preço e as partes incluídas.</p>
+                </div>
+                {form.options.map((o, i) => (
+                  <div key={o.id} className={`rounded-xl border p-4 space-y-3 ${o.active ? "border-border" : "border-dashed border-border opacity-70"}`}>
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1 space-y-1.5">
+                        <Label htmlFor={`on-${o.id}`}>Nome da opção *</Label>
+                        <Input id={`on-${o.id}`} placeholder="Ex.: Pack Curso + Meditação Online"
+                          value={o.name} onChange={(e) => setOption(o.id, { name: e.target.value })} />
+                      </div>
+                      <div className="w-28 space-y-1.5">
+                        <Label htmlFor={`op-${o.id}`}>Preço (€)</Label>
+                        <Input id={`op-${o.id}`} inputMode="decimal" placeholder="0" value={o.price_eur}
+                          onChange={(e) => setOption(o.id, { price_eur: e.target.value })} />
+                      </div>
+                      <div className="flex flex-col">
+                        <Button type="button" variant="ghost" size="icon" className="h-5 w-8" title="Subir"
+                          disabled={i === 0} onClick={() => moveOption(o.id, -1)}><ChevronUp className="w-4 h-4" /></Button>
+                        <Button type="button" variant="ghost" size="icon" className="h-5 w-8" title="Descer"
+                          disabled={i === form.options.length - 1} onClick={() => moveOption(o.id, 1)}><ChevronDown className="w-4 h-4" /></Button>
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium mb-1.5">Inclui:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {form.parts.map((p, pi) => {
+                          const on = o.part_ids.includes(p.id);
+                          return (
+                            <button key={p.id} type="button" onClick={() => toggleOptionPart(o.id, p.id)}
+                              className={`text-xs px-3 py-1.5 rounded-full border transition-smooth ${
+                                on ? "bg-primary text-primary-foreground border-primary" : "border-border hover:bg-muted"
+                              }`}>
+                              {on && <Check className="w-3 h-3 inline mr-1" />}
+                              {p.name || `Parte ${pi + 1}`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <Input placeholder="Descrição curta (opcional)" value={o.description}
+                      onChange={(e) => setOption(o.id, { description: e.target.value })} />
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <Switch checked={o.pay_on_day} onCheckedChange={(v) => setOption(o.id, { pay_on_day: v })} />
+                        Pode pagar no dia
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <Switch checked={o.active} onCheckedChange={(v) => setOption(o.id, { active: v })} />
+                        Visível
+                      </label>
+                      {!o.has_registrations ? (
+                        <button type="button" className="ml-auto text-xs text-muted-foreground hover:text-destructive flex items-center gap-1"
+                          onClick={() => removeOption(o.id)}>
+                          <Trash2 className="w-3.5 h-3.5" /> Apagar opção
+                        </button>
+                      ) : (
+                        <span className="ml-auto text-xs text-muted-foreground">Tem inscritos: pode escondê-la, mas não apagá-la.</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={addOption}>
+                  <Plus className="w-4 h-4" /> Acrescentar opção
+                </Button>
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-6">
+                <div className="sm:col-span-2 space-y-1.5">
+                  <Label htmlFor="so-price">Preço (€)</Label>
+                  <Input id="so-price" inputMode="decimal" placeholder="0 = gratuito" value={form.options[0]?.price_eur ?? ""}
+                    onChange={(e) => form.options[0] && setOption(form.options[0].id, { price_eur: e.target.value })} />
+                </div>
+                <label className="sm:col-span-4 flex items-center gap-2 cursor-pointer self-end h-10 text-sm">
+                  <Switch checked={form.options[0]?.pay_on_day ?? false}
+                    onCheckedChange={(v) => form.options[0] && setOption(form.options[0].id, { pay_on_day: v })} />
+                  Aceita pagamento no dia
+                </label>
+              </div>
+            )}
+
+            {/* Pagamento e prazo */}
+            <div className="grid gap-3 sm:grid-cols-6">
+              <div className="sm:col-span-6 space-y-1.5">
+                <Label htmlFor="ev-pay">Instruções de pagamento antecipado</Label>
+                <Textarea id="ev-pay" rows={3}
+                  placeholder={"Ex.: MB WAY para 9XX XXX XXX ou transferência para o IBAN PT50 ...\nIndique o seu nome no descritivo."}
+                  value={form.payment_instructions} onChange={(e) => setField("payment_instructions", e.target.value)} />
+              </div>
+              <div className="sm:col-span-3 space-y-1.5">
+                <Label htmlFor="ev-deadline">Inscrições até <span className="text-muted-foreground font-normal">(opcional)</span></Label>
+                <Input id="ev-deadline" type="datetime-local" value={form.registration_deadline}
+                  onChange={(e) => setField("registration_deadline", e.target.value)} />
+              </div>
             </div>
           </div>
 
           <DialogFooter className="gap-2 sm:gap-2">
             <Button variant="ghost" onClick={() => setEditor(null)} disabled={saving}>Cancelar</Button>
-            {editor?.kind === "edit" && currentStatus !== "draft" ? (
-              <Button onClick={() => save(currentStatus)} disabled={saving || uploadingImage}>
+            {editor === "edit" && editingStatus !== "draft" ? (
+              <Button onClick={() => save(editingStatus)} disabled={saving || uploadingImage}>
                 {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                 Guardar alterações
               </Button>
             ) : (
               <>
-                <Button variant="outline" onClick={() => save("draft")} disabled={saving || uploadingImage}>
-                  Guardar rascunho
-                </Button>
+                <Button variant="outline" onClick={() => save("draft")} disabled={saving || uploadingImage}>Guardar rascunho</Button>
                 <Button onClick={() => save("published")} disabled={saving || uploadingImage}>
                   {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                   Guardar e publicar

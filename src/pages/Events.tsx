@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  ArrowLeft, CalendarDays, MapPin, Users, Euro, Upload, FileText, Loader2,
-  XCircle, Info, CheckCircle2, Clock,
+  ArrowLeft, CalendarDays, MapPin, Users, Upload, FileText, Loader2,
+  XCircle, Info, CheckCircle2, Clock, Lock, Repeat, ArrowRightLeft,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -23,27 +23,79 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  type EventItem, type Registration,
-  PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT, isValidEmail, isValidPhone,
-  fmtDateTime, fmtShort, fmtPrice, canCancel, cancelDeadline, registrationOpen, seatsLeft,
-  errorText, validateProofFile, uploadProof, openProof,
+  type EventItem, type EventPart, type Registration, type EventsData,
+  PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
+  loadEventsData, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
+  optionParts, optionAvailable, changeDeadline, canChange, partSeatsLeft,
+  isValidEmail, isValidPhone, errorText, validateProofFile, uploadProof, openProof,
 } from "@/lib/events";
 
-type PrivateInfo = { event_id: string; info: string };
+type PrivateInfo = { part_id: string; info: string };
+
+const EMPTY: EventsData = { events: [], parts: [], options: [], seats: {}, hasInfo: {} };
+
+/** Torna os links do texto clicáveis (ex.: link Zoom). */
+const Linkify = ({ text }: { text: string }) => (
+  <>
+    {text.split(/(https?:\/\/[^\s]+)/g).map((chunk, i) =>
+      /^https?:\/\//.test(chunk) ? (
+        <a key={i} href={chunk} target="_blank" rel="noopener noreferrer" className="text-primary underline break-all">
+          {chunk}
+        </a>
+      ) : (
+        <span key={i}>{chunk}</span>
+      ),
+    )}
+  </>
+);
+
+const PartLine = ({ part, seatsLeft }: { part: EventPart; seatsLeft?: number | null }) => (
+  <li className="text-sm">
+    <p className="font-medium text-foreground">{part.name}</p>
+    <p className="text-muted-foreground flex items-start gap-1.5 mt-0.5">
+      {part.recurrence === "weekly" ? <Repeat className="w-3.5 h-3.5 mt-0.5 shrink-0" /> : <CalendarDays className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
+      <span className="first-letter:uppercase">{describePartSchedule(part)}</span>
+    </p>
+    {(part.location || part.maps_url) && (
+      <p className="text-muted-foreground flex items-start gap-1.5 mt-0.5">
+        <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+        <span>
+          {part.location}
+          {part.maps_url && (
+            <>
+              {part.location && " · "}
+              <a href={part.maps_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Ver no mapa</a>
+            </>
+          )}
+        </span>
+      </p>
+    )}
+    {seatsLeft !== undefined && seatsLeft !== null && (
+      <p className="text-muted-foreground flex items-center gap-1.5 mt-0.5">
+        <Users className="w-3.5 h-3.5 shrink-0" />
+        {seatsLeft === 0 ? "Esgotado" : `${seatsLeft} ${seatsLeft === 1 ? "vaga" : "vagas"}`}
+      </p>
+    )}
+  </li>
+);
 
 const Events = () => {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
   const { profile } = useProfile();
 
-  const [events, setEvents] = useState<EventItem[]>([]);
+  const [data, setData] = useState<EventsData>(EMPTY);
   const [regs, setRegs] = useState<Registration[]>([]);
   const [privateInfo, setPrivateInfo] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
   const [registering, setRegistering] = useState<EventItem | null>(null);
-  const [form, setForm] = useState({ full_name: "", email: "", phone: "", notes: "" });
+  const [form, setForm] = useState({ option_id: "", full_name: "", email: "", phone: "", notes: "" });
   const [submitting, setSubmitting] = useState(false);
+
+  const [changing, setChanging] = useState<Registration | null>(null);
+  const [newOption, setNewOption] = useState("");
+  const [changeBusy, setChangeBusy] = useState(false);
 
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -53,21 +105,22 @@ const Events = () => {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [evRes, regRes, infoRes] = await Promise.all([
-      supabase.rpc("list_events" as never),
-      supabase.from("event_registrations" as never).select("*").order("created_at", { ascending: false }),
-      supabase.from("event_private_info" as never).select("event_id, info"),
-    ]);
-    if (evRes.error || regRes.error) {
-      toast.error("Não foi possível carregar os eventos.");
-    } else {
-      setEvents((evRes.data ?? []) as unknown as EventItem[]);
+    try {
+      const [d, regRes, infoRes] = await Promise.all([
+        loadEventsData(),
+        supabase.from("event_registrations" as never).select("*").order("created_at", { ascending: false }),
+        supabase.from("event_part_private" as never).select("part_id, info"),
+      ]);
+      if (regRes.error) throw regRes.error;
+      setData(d);
       setRegs((regRes.data ?? []) as unknown as Registration[]);
       const map: Record<string, string> = {};
       for (const row of ((infoRes.data ?? []) as unknown as PrivateInfo[])) {
-        if (row.info?.trim()) map[row.event_id] = row.info;
+        if (row.info?.trim()) map[row.part_id] = row.info;
       }
       setPrivateInfo(map);
+    } catch {
+      toast.error("Não foi possível carregar os eventos.");
     }
     setLoading(false);
   }, []);
@@ -81,25 +134,43 @@ const Events = () => {
     load();
   }, [user, authLoading, navigate, load]);
 
+  const { events, parts, options, seats, hasInfo } = data;
   const eventById = useMemo(() => Object.fromEntries(events.map((e) => [e.id, e])), [events]);
+  const partsById = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p])), [parts]);
+  const optionById = useMemo(() => Object.fromEntries(options.map((o) => [o.id, o])), [options]);
   const regByEvent = useMemo(() => Object.fromEntries(regs.map((r) => [r.event_id, r])), [regs]);
 
+  const partsOf = useCallback((eventId: string) => parts.filter((p) => p.event_id === eventId), [parts]);
+  const activeOptionsOf = useCallback(
+    (eventId: string) => options.filter((o) => o.event_id === eventId && o.active),
+    [options],
+  );
+
+  /** Fim da última sessão do evento: até lá o evento aparece na lista. */
+  const eventLastSession = useCallback((eventId: string) => {
+    const times = partsOf(eventId).flatMap((p) => partSessions(p).map((d) => +d));
+    return times.length ? Math.max(...times) : 0;
+  }, [partsOf]);
+
   const upcoming = useMemo(
-    () => events.filter((e) => e.status === "published" && new Date(e.starts_at).getTime() > Date.now()),
-    [events],
+    () => events.filter((e) => e.status === "published" && eventLastSession(e.id) > Date.now()),
+    [events, eventLastSession],
   );
 
   const myRegs = useMemo(
     () => regs
-      .filter((r) => eventById[r.event_id])
+      .filter((r) => eventById[r.event_id] && optionById[r.option_id])
       .sort((a, b) => +new Date(eventById[a.event_id].starts_at) - +new Date(eventById[b.event_id].starts_at)),
-    [regs, eventById],
+    [regs, eventById, optionById],
   );
 
+  // ---------- Acções ----------
+
   const openRegister = (ev: EventItem) => {
-    // Reaproveita os dados da última inscrição, se houver.
     const last = regs[0];
+    const firstAvailable = activeOptionsOf(ev.id).find((o) => optionAvailable(ev, o, partsById, seats).ok);
     setForm({
+      option_id: firstAvailable?.id ?? "",
       full_name: last?.full_name ?? profile?.full_name ?? "",
       email: last?.email ?? user?.email ?? "",
       phone: last?.phone ?? "",
@@ -110,44 +181,54 @@ const Events = () => {
 
   const submitRegistration = async () => {
     if (!registering) return;
-    if (form.full_name.trim().length < 2) {
-      toast.error("Indique o seu nome completo.");
-      return;
-    }
-    if (!isValidEmail(form.email)) {
-      toast.error("Indique um email válido.");
-      return;
-    }
-    if (!isValidPhone(form.phone)) {
-      toast.error("Indique um número de telemóvel válido.");
-      return;
-    }
+    if (!form.option_id) return toast.error("Escolha uma opção de inscrição.");
+    if (form.full_name.trim().length < 2) return toast.error("Indique o seu nome completo.");
+    if (!isValidEmail(form.email)) return toast.error("Indique um email válido.");
+    if (!isValidPhone(form.phone)) return toast.error("Indique um número de telemóvel válido.");
+
     setSubmitting(true);
     const { error } = await supabase.rpc("register_for_event" as never, {
       _event_id: registering.id,
+      _option_id: form.option_id,
       _full_name: form.full_name.trim(),
       _email: form.email.trim(),
       _phone: form.phone.trim(),
       _notes: form.notes.trim() || null,
     } as never);
     setSubmitting(false);
-    if (error) {
-      toast.error(errorText(error));
-      return;
-    }
+    if (error) return toast.error(errorText(error));
     toast.success("Está inscrito! Veja abaixo como pagar.");
     setRegistering(null);
     await load();
     document.getElementById("minhas-inscricoes")?.scrollIntoView({ behavior: "smooth" });
   };
 
+  const openChange = (reg: Registration) => {
+    setNewOption(reg.option_id);
+    setChanging(reg);
+  };
+
+  const submitChange = async () => {
+    if (!changing || !newOption || newOption === changing.option_id) {
+      setChanging(null);
+      return;
+    }
+    setChangeBusy(true);
+    const { error } = await supabase.rpc("change_registration_option" as never, {
+      _registration_id: changing.id,
+      _option_id: newOption,
+    } as never);
+    setChangeBusy(false);
+    if (error) return toast.error(errorText(error));
+    toast.success("Opção alterada.");
+    setChanging(null);
+    load();
+  };
+
   const onFileChosen = async (reg: Registration, file: File | undefined) => {
     if (!file || !user) return;
     const problem = validateProofFile(file);
-    if (problem) {
-      toast.error(problem);
-      return;
-    }
+    if (problem) return toast.error(problem);
     setUploadingId(reg.id);
     try {
       await uploadProof(user.id, reg, file);
@@ -165,16 +246,14 @@ const Events = () => {
   const confirmCancel = async () => {
     if (!cancelling) return;
     setCancelBusy(true);
-    const { data, error } = await supabase.rpc("cancel_registration" as never, {
+    const { data: proofPath, error } = await supabase.rpc("cancel_registration" as never, {
       _registration_id: cancelling.id,
     } as never);
     if (error) {
       setCancelBusy(false);
-      toast.error(errorText(error));
-      return;
+      return toast.error(errorText(error));
     }
-    const proofPath = data as unknown as string | null;
-    if (proofPath) await supabase.storage.from("event-proofs").remove([proofPath]);
+    if (proofPath) await supabase.storage.from("event-proofs").remove([proofPath as unknown as string]);
     setCancelBusy(false);
     setCancelling(null);
     toast.success("Inscrição cancelada.");
@@ -187,6 +266,55 @@ const Events = () => {
     } catch (err) {
       toast.error(errorText(err, "Não foi possível abrir o comprovativo."));
     }
+  };
+
+  // ---------- Opções (cartões de escolha) ----------
+
+  const OptionChoices = ({
+    ev, value, onChange, current,
+  }: { ev: EventItem; value: string; onChange: (id: string) => void; current?: string }) => {
+    const evParts = partsOf(ev.id);
+    return (
+      <div className="space-y-2" role="radiogroup">
+        {activeOptionsOf(ev.id).map((o) => {
+          const avail = optionAvailable(ev, o, partsById, seats);
+          const disabled = !avail.ok && o.id !== current;
+          const included = optionParts(o, partsById);
+          return (
+            <label
+              key={o.id}
+              className={`flex items-start gap-3 rounded-xl border px-4 py-3 transition-smooth ${
+                value === o.id ? "border-primary bg-primary/5" : "border-border"
+              } ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:bg-muted/50"}`}
+            >
+              <input
+                type="radio"
+                name={`opt-${ev.id}`}
+                className="mt-1 accent-[hsl(var(--primary))]"
+                checked={value === o.id}
+                disabled={disabled}
+                onChange={() => onChange(o.id)}
+              />
+              <span className="flex-1 min-w-0">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="font-medium">{o.name}</span>
+                  <span className="text-sm font-medium tabular-nums whitespace-nowrap">{fmtPrice(o.price_eur) ?? ""}</span>
+                </span>
+                {evParts.length > 1 && (
+                  <span className="block text-xs text-muted-foreground mt-0.5">
+                    Inclui: {included.map((p) => p.name).join(" + ")}
+                  </span>
+                )}
+                {o.description && <span className="block text-xs text-muted-foreground mt-0.5">{o.description}</span>}
+                {o.pay_on_day && <span className="block text-xs text-muted-foreground mt-0.5">Pode pagar no dia</span>}
+                {disabled && <span className="block text-xs text-destructive mt-0.5">{avail.reason}</span>}
+                {o.id === current && <span className="block text-xs text-primary mt-0.5">Opção actual</span>}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    );
   };
 
   return (
@@ -225,26 +353,21 @@ const Events = () => {
                   <div className="space-y-4">
                     {myRegs.map((reg) => {
                       const ev = eventById[reg.event_id];
-                      const past = new Date(ev.starts_at).getTime() < Date.now();
+                      const opt = optionById[reg.option_id];
+                      const included = optionParts(opt, partsById);
+                      const past = eventLastSession(ev.id) < Date.now();
                       const needsProof = reg.payment_status === "unpaid" || reg.payment_status === "proof_rejected";
-                      const cancellable = !past && canCancel(ev);
+                      const changeable = ev.status === "published" && canChange(opt, partsById);
+                      const deadline = changeDeadline(opt, partsById);
+                      const otherOptions = activeOptionsOf(ev.id).filter((o) => o.id !== opt.id).length > 0;
                       return (
                         <article key={reg.id} className="rounded-2xl border border-border bg-card p-5 md:p-6">
-                          <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
-                            <div>
+                          <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                            <div className="min-w-0">
                               <h3 className="font-serif text-xl">{ev.title}</h3>
-                              <p className="text-sm text-muted-foreground first-letter:uppercase">{fmtDateTime(ev.starts_at)}</p>
-                              {(ev.location || ev.maps_url) && (
-                                <p className="text-sm text-muted-foreground flex items-center gap-1.5 mt-0.5">
-                                  <MapPin className="w-3.5 h-3.5 shrink-0" />
-                                  {ev.location}
-                                  {ev.maps_url && (
-                                    <a href={ev.maps_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                                      {ev.location ? "· Ver no mapa" : "Ver no mapa"}
-                                    </a>
-                                  )}
-                                </p>
-                              )}
+                              <p className="text-sm text-muted-foreground">
+                                {opt.name}{fmtPrice(opt.price_eur) && ` · ${fmtPrice(opt.price_eur)}`}
+                              </p>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${REGISTERED_BADGE}`}>Inscrito</span>
@@ -255,28 +378,53 @@ const Events = () => {
                           </div>
 
                           {ev.status === "cancelled" && (
-                            <p className="mt-3 text-sm rounded-xl bg-destructive/10 text-destructive px-4 py-3">
+                            <p className="mb-3 text-sm rounded-xl bg-destructive/10 text-destructive px-4 py-3">
                               Este evento foi cancelado. Entraremos em contacto consigo.
                             </p>
                           )}
 
+                          {/* Partes incluídas, com a informação reservada de cada uma */}
+                          <ul className="space-y-4 border-l-2 border-border pl-4">
+                            {included.map((p) => {
+                              const info = privateInfo[p.id];
+                              const from = linkAvailableFrom(p);
+                              return (
+                                <li key={p.id} className="space-y-2">
+                                  <PartLine part={p} />
+                                  {ev.status === "published" && info && (
+                                    <div className="rounded-xl bg-muted/60 px-4 py-3 text-sm">
+                                      <p className="font-medium mb-1">Informação para participantes</p>
+                                      <p className="whitespace-pre-line text-muted-foreground break-words"><Linkify text={info} /></p>
+                                    </div>
+                                  )}
+                                  {ev.status === "published" && !info && hasInfo[p.id] && Date.now() < from.getTime() && (
+                                    <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                                      <Lock className="w-3.5 h-3.5" />
+                                      O link e as informações de acesso ficam disponíveis aqui a partir de {fmtShort(from.toISOString())}.
+                                    </p>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+
                           {reg.payment_status === "proof_rejected" && (
-                            <p className="mt-3 text-sm rounded-xl bg-destructive/10 text-destructive px-4 py-3">
+                            <p className="mt-4 text-sm rounded-xl bg-destructive/10 text-destructive px-4 py-3">
                               O comprovativo enviado não foi aceite. Continua inscrito.
                               {reg.rejection_reason && <><br /><strong>Motivo:</strong> {reg.rejection_reason}</>}
                             </p>
                           )}
 
-                          {needsProof && ev.status === "published" && (
+                          {needsProof && ev.status === "published" && !past && (
                             <div className="mt-4 rounded-xl bg-muted/60 px-4 py-3 text-sm">
                               <p className="font-medium mb-1">Como pagar</p>
-                              {fmtPrice(ev.price_eur) && <p className="mb-1">Valor: <strong>{fmtPrice(ev.price_eur)}</strong></p>}
+                              {fmtPrice(opt.price_eur) && <p className="mb-1">Valor: <strong>{fmtPrice(opt.price_eur)}</strong></p>}
                               {ev.payment_instructions?.trim() && (
                                 <p className="whitespace-pre-line text-muted-foreground">{ev.payment_instructions}</p>
                               )}
                               <p className="mt-2 text-muted-foreground">
-                                {ev.pay_on_day
-                                  ? "Pode pagar antes e enviar aqui o comprovativo, ou pagar no dia do evento."
+                                {opt.pay_on_day
+                                  ? "Pode pagar antes e enviar aqui o comprovativo, ou pagar no dia."
                                   : "Envie aqui o comprovativo depois de pagar."}
                               </p>
                             </div>
@@ -288,18 +436,10 @@ const Events = () => {
                               {reg.proof_uploaded_at && ` (${fmtShort(reg.proof_uploaded_at)})`}. Vamos confirmar o pagamento.
                             </p>
                           )}
-
                           {reg.payment_status === "paid" && (
                             <p className="mt-4 text-sm flex items-center gap-2 text-green-700 dark:text-green-400">
                               <CheckCircle2 className="w-4 h-4 shrink-0" /> Pagamento confirmado. Até breve!
                             </p>
-                          )}
-
-                          {privateInfo[ev.id] && ev.status === "published" && (
-                            <div className="mt-3 rounded-xl bg-muted/60 px-4 py-3 text-sm">
-                              <p className="font-medium mb-1">Informação para os participantes</p>
-                              <p className="whitespace-pre-line text-muted-foreground break-words">{privateInfo[ev.id]}</p>
-                            </div>
                           )}
 
                           <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -314,14 +454,12 @@ const Events = () => {
                                 />
                                 <Button
                                   size="sm"
-                                  variant={needsProof && !ev.pay_on_day ? "default" : "outline"}
+                                  variant={needsProof && !opt.pay_on_day ? "default" : "outline"}
                                   disabled={uploadingId === reg.id}
                                   onClick={() => fileInputs.current[reg.id]?.click()}
                                   className="rounded-full"
                                 >
-                                  {uploadingId === reg.id
-                                    ? <Loader2 className="w-4 h-4 animate-spin" />
-                                    : <Upload className="w-4 h-4" />}
+                                  {uploadingId === reg.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                                   {reg.proof_path ? "Substituir comprovativo" : "Enviar comprovativo"}
                                 </Button>
                               </>
@@ -331,7 +469,12 @@ const Events = () => {
                                 <FileText className="w-4 h-4" /> Ver comprovativo
                               </Button>
                             )}
-                            {cancellable && (
+                            {changeable && otherOptions && (
+                              <Button size="sm" variant="ghost" className="rounded-full" onClick={() => openChange(reg)}>
+                                <ArrowRightLeft className="w-4 h-4" /> Mudar de opção
+                              </Button>
+                            )}
+                            {changeable && (
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -343,17 +486,15 @@ const Events = () => {
                             )}
                           </div>
 
-                          {!past && ev.status === "published" && (
+                          {!past && ev.status === "published" && deadline && (
                             <p className="mt-3 text-xs text-muted-foreground">
-                              {cancellable
-                                ? `Pode cancelar até ${fmtShort(cancelDeadline(ev).toISOString())} (24 horas antes do evento).`
-                                : "Já não é possível cancelar: faltam menos de 24 horas para o evento."}
+                              {changeable
+                                ? `Pode mudar de opção ou cancelar até ${fmtShort(deadline.toISOString())} (24 horas antes da primeira sessão).`
+                                : "Já não é possível mudar de opção nem cancelar: faltam menos de 24 horas para a primeira sessão."}
                             </p>
                           )}
-                          {needsProof && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              Aceitamos PDF, JPG, PNG ou WEBP, até 5 MB.
-                            </p>
+                          {needsProof && !past && (
+                            <p className="mt-1 text-xs text-muted-foreground">Comprovativo em PDF, JPG, PNG ou WEBP, até 5 MB.</p>
                           )}
                         </article>
                       );
@@ -374,77 +515,61 @@ const Events = () => {
                   <div className="space-y-5">
                     {upcoming.map((ev) => {
                       const mine = regByEvent[ev.id];
-                      const left = seatsLeft(ev);
-                      const open = registrationOpen(ev);
+                      const evParts = partsOf(ev.id);
+                      const evOptions = activeOptionsOf(ev.id);
+                      const anyAvailable = evOptions.some((o) => optionAvailable(ev, o, partsById, seats).ok);
+                      const single = evOptions.length === 1 ? evOptions[0] : null;
                       return (
                         <article key={ev.id} className="rounded-2xl border border-border bg-card overflow-hidden">
                           {ev.image_url && (
-                            <img src={ev.image_url} alt="" className="w-full h-48 md:h-56 object-cover" loading="lazy" />
+                            <img src={ev.image_url} alt="" className="w-full h-48 md:h-64 object-cover" loading="lazy" />
                           )}
                           <div className="p-5 md:p-6">
                             <h3 className="font-serif text-2xl mb-3">{ev.title}</h3>
-                            <ul className="text-sm text-muted-foreground space-y-1.5 mb-4">
-                              <li className="flex items-start gap-2">
-                                <CalendarDays className="w-4 h-4 mt-0.5 shrink-0" />
-                                <span>
-                                  {fmtDateTime(ev.starts_at)}
-                                  {ev.ends_at && ` - ${new Date(ev.ends_at).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`}
-                                </span>
-                              </li>
-                              {(ev.location || ev.maps_url) && (
-                                <li className="flex items-start gap-2">
-                                  <MapPin className="w-4 h-4 mt-0.5 shrink-0" />
-                                  <span>
-                                    {ev.location}
-                                    {ev.maps_url && (
-                                      <>
-                                        {ev.location && " · "}
-                                        <a href={ev.maps_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                                          Ver no mapa
-                                        </a>
-                                      </>
-                                    )}
-                                  </span>
-                                </li>
-                              )}
-                              {fmtPrice(ev.price_eur) && (
-                                <li className="flex items-start gap-2">
-                                  <Euro className="w-4 h-4 mt-0.5 shrink-0" />
-                                  {fmtPrice(ev.price_eur)}
-                                  {Number(ev.price_eur) > 0 && ev.pay_on_day && " · pode pagar no dia"}
-                                </li>
-                              )}
-                              {left !== null && (
-                                <li className="flex items-start gap-2">
-                                  <Users className="w-4 h-4 mt-0.5 shrink-0" />
-                                  {left === 0 ? "Esgotado" : `${left} ${left === 1 ? "vaga" : "vagas"} disponíveis`}
-                                </li>
-                              )}
-                              {ev.registration_deadline && (
-                                <li className="flex items-start gap-2">
-                                  <Clock className="w-4 h-4 mt-0.5 shrink-0" />
-                                  Inscrições até {fmtShort(ev.registration_deadline)}
-                                </li>
-                              )}
-                            </ul>
                             {ev.description && (
                               <p className="whitespace-pre-line text-foreground/90 mb-5">{ev.description}</p>
                             )}
+
+                            <ul className="space-y-3 mb-5">
+                              {evParts.map((p) => <PartLine key={p.id} part={p} seatsLeft={partSeatsLeft(p, seats)} />)}
+                            </ul>
+
+                            {single ? (
+                              fmtPrice(single.price_eur) && (
+                                <p className="text-sm mb-5">
+                                  <strong>{fmtPrice(single.price_eur)}</strong>
+                                  {single.pay_on_day && Number(single.price_eur) > 0 && <span className="text-muted-foreground"> · pode pagar no dia</span>}
+                                </p>
+                              )
+                            ) : (
+                              <div className="mb-5">
+                                <p className="text-sm font-medium mb-2">Opções de inscrição</p>
+                                <ul className="divide-y divide-border rounded-xl border border-border">
+                                  {evOptions.map((o) => {
+                                    const avail = optionAvailable(ev, o, partsById, seats);
+                                    return (
+                                      <li key={o.id} className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-sm">
+                                        <span className={avail.ok ? "" : "text-muted-foreground line-through"}>
+                                          {o.name}
+                                          {!avail.ok && <span className="no-underline text-xs ml-2">({avail.reason})</span>}
+                                        </span>
+                                        <span className="font-medium tabular-nums whitespace-nowrap">{fmtPrice(o.price_eur) ?? ""}</span>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </div>
+                            )}
+
                             {mine ? (
-                              <a
-                                href="#minhas-inscricoes"
-                                className="inline-flex items-center gap-2 text-sm font-medium text-primary"
-                              >
-                                <CheckCircle2 className="w-4 h-4" /> Já está inscrito · {PAYMENT_LABELS[mine.payment_status]}
+                              <a href="#minhas-inscricoes" className="inline-flex items-center gap-2 text-sm font-medium text-primary">
+                                <CheckCircle2 className="w-4 h-4" /> Já está inscrito · {optionById[mine.option_id]?.name}
                               </a>
-                            ) : open ? (
-                              <Button className="rounded-full" onClick={() => openRegister(ev)}>
-                                Inscrever-me
-                              </Button>
+                            ) : anyAvailable ? (
+                              <Button className="rounded-full" onClick={() => openRegister(ev)}>Inscrever-me</Button>
                             ) : (
                               <p className="text-sm text-muted-foreground flex items-center gap-2">
-                                <Info className="w-4 h-4" />
-                                {left === 0 ? "Este evento está esgotado." : "As inscrições estão fechadas."}
+                                <Info className="w-4 h-4" /> As inscrições estão fechadas ou esgotadas.
                               </p>
                             )}
                           </div>
@@ -461,75 +586,87 @@ const Events = () => {
 
       {/* ---------- Formulário de inscrição ---------- */}
       <Dialog open={!!registering} onOpenChange={(o) => !o && !submitting && setRegistering(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-serif text-2xl">Inscrição</DialogTitle>
-            <DialogDescription>
-              {registering?.title}
-              {registering && <><br />{fmtDateTime(registering.starts_at)}</>}
-            </DialogDescription>
+            <DialogDescription>{registering?.title}</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="reg-name">Nome completo</Label>
-              <Input
-                id="reg-name"
-                autoComplete="name"
-                required
-                value={form.full_name}
-                maxLength={120}
-                onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))}
-              />
+          {registering && (
+            <div className="space-y-4">
+              {activeOptionsOf(registering.id).length > 1 && (
+                <div className="space-y-1.5">
+                  <Label>Escolha a sua opção</Label>
+                  <OptionChoices
+                    ev={registering}
+                    value={form.option_id}
+                    onChange={(id) => setForm((f) => ({ ...f, option_id: id }))}
+                  />
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <Label htmlFor="reg-name">Nome completo</Label>
+                <Input id="reg-name" autoComplete="name" required value={form.full_name} maxLength={120}
+                  onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="reg-email">Email</Label>
+                <Input id="reg-email" type="email" autoComplete="email" required value={form.email} maxLength={254}
+                  onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="reg-phone">Telemóvel</Label>
+                <Input id="reg-phone" type="tel" autoComplete="tel" required placeholder="9XX XXX XXX" value={form.phone} maxLength={30}
+                  onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="reg-notes">Observações <span className="text-muted-foreground font-normal">(opcional)</span></Label>
+                <Textarea id="reg-notes" rows={3} value={form.notes} maxLength={1000}
+                  onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
+              </div>
+              {form.option_id && optionById[form.option_id] && (() => {
+                const o = optionById[form.option_id];
+                const dl = changeDeadline(o, partsById);
+                return (
+                  <p className="text-xs text-muted-foreground rounded-xl bg-muted/60 px-3 py-2.5">
+                    {o.pay_on_day
+                      ? "Pode pagar antes (e enviar o comprovativo nesta página) ou pagar no dia."
+                      : "Depois de se inscrever, envie o comprovativo de pagamento nesta página."}
+                    {dl && ` Pode mudar de opção ou cancelar até ${fmtShort(dl.toISOString())}.`}
+                  </p>
+                );
+              })()}
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="reg-email">Email</Label>
-              <Input
-                id="reg-email"
-                type="email"
-                autoComplete="email"
-                required
-                value={form.email}
-                maxLength={254}
-                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="reg-phone">Telemóvel</Label>
-              <Input
-                id="reg-phone"
-                type="tel"
-                autoComplete="tel"
-                required
-                placeholder="9XX XXX XXX"
-                value={form.phone}
-                maxLength={30}
-                onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="reg-notes">Observações <span className="text-muted-foreground font-normal">(opcional)</span></Label>
-              <Textarea
-                id="reg-notes"
-                rows={3}
-                value={form.notes}
-                maxLength={1000}
-                onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-              />
-            </div>
-            {registering && (
-              <p className="text-xs text-muted-foreground rounded-xl bg-muted/60 px-3 py-2.5">
-                {registering.pay_on_day
-                  ? "Pode pagar antes (e enviar o comprovativo nesta página) ou pagar no dia."
-                  : "Depois de se inscrever, envie o comprovativo de pagamento nesta página."}{" "}
-                Pode cancelar a inscrição até {fmtShort(cancelDeadline(registering).toISOString())} (24 horas antes do evento).
-              </p>
-            )}
-          </div>
+          )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setRegistering(null)} disabled={submitting}>Voltar</Button>
             <Button onClick={submitRegistration} disabled={submitting} className="rounded-full">
               {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
               Confirmar inscrição
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---------- Mudar de opção ---------- */}
+      <Dialog open={!!changing} onOpenChange={(o) => !o && !changeBusy && setChanging(null)}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Mudar de opção</DialogTitle>
+            <DialogDescription>{changing && eventById[changing.event_id]?.title}</DialogDescription>
+          </DialogHeader>
+          {changing && eventById[changing.event_id] && (
+            <OptionChoices ev={eventById[changing.event_id]} value={newOption} onChange={setNewOption} current={changing.option_id} />
+          )}
+          {changing?.payment_status === "paid" && (
+            <p className="text-xs text-muted-foreground">
+              A sua inscrição já está paga: só pode mudar para uma opção com o mesmo preço. Para outras, contacte-nos.
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setChanging(null)} disabled={changeBusy}>Voltar</Button>
+            <Button onClick={submitChange} disabled={changeBusy || newOption === changing?.option_id}>
+              {changeBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+              Confirmar
             </Button>
           </DialogFooter>
         </DialogContent>
