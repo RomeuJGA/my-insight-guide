@@ -8,6 +8,7 @@ export interface Profile {
   user_id: string;
   full_name: string | null;
   grammatical_gender: GrammaticalGender | null;
+  phone?: string | null;
 }
 
 export function useProfile() {
@@ -24,7 +25,7 @@ export function useProfile() {
     setLoading(true);
     supabase
       .from("profiles")
-      .select("user_id, full_name, grammatical_gender")
+      .select("user_id, full_name, grammatical_gender, phone")
       .eq("user_id", user.id)
       .maybeSingle()
       .then(({ data }) => {

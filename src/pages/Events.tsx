@@ -29,7 +29,7 @@ import {
   PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
   loadEventsData, visibleOptions, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
   optionParts, optionAvailable, sharedSchedule, changeDeadline, canChange, partSeatsLeft,
-  isValidEmail, isValidPhone, errorText, validateProofFile, uploadProof, openProof, sendEventEmail,
+  isValidPhone, errorText, validateProofFile, uploadProof, openProof, sendEventEmail,
 } from "@/lib/events";
 import { Switch } from "@/components/ui/switch";
 
@@ -112,6 +112,7 @@ const Events = () => {
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [busySub, setBusySub] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [editDetails, setEditDetails] = useState(false); // mostrar os campos de nome e telemóvel
 
   const [changing, setChanging] = useState<Registration | null>(null);
   const [newOption, setNewOption] = useState("");
@@ -126,11 +127,14 @@ const Events = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      // Só as inscrições da própria pessoa (um administrador pode ler todas, mas aqui só vê as suas).
+      const { data: sess } = await supabase.auth.getSession();
+      const uid = sess.session?.user.id ?? "";
       const [d, regRes, infoRes, subRes] = await Promise.all([
         loadEventsData(),
-        supabase.from("event_registrations" as never).select("*").order("created_at", { ascending: false }),
+        supabase.from("event_registrations" as never).select("*").eq("user_id", uid).order("created_at", { ascending: false }),
         supabase.from("event_part_private" as never).select("part_id, info"),
-        supabase.from("event_subscriptions" as never).select("*"),
+        supabase.from("event_subscriptions" as never).select("*").eq("user_id", uid),
       ]);
       if (regRes.error) throw regRes.error;
       setData(d);
@@ -193,30 +197,33 @@ const Events = () => {
   const openRegister = (ev: EventItem) => {
     const last = regs[0];
     const firstAvailable = activeOptionsOf(ev.id).find((o) => optionAvailable(ev, o, partsById, seats).ok);
+    // Dados da conta: o email é sempre o da conta; nome e telemóvel vêm preenchidos se já existirem.
+    const full_name = profile?.full_name?.trim() || last?.full_name || "";
+    const phone = profile?.phone?.trim() || last?.phone || "";
     setForm({
       option_id: firstAvailable?.id ?? "",
-      full_name: last?.full_name ?? profile?.full_name ?? "",
-      email: last?.email ?? user?.email ?? "",
-      phone: last?.phone ?? "",
+      full_name,
+      email: user?.email ?? "",
+      phone,
       notes: "",
       auto_renew: false,
     });
+    setEditDetails(full_name.trim().length < 2 || !isValidPhone(phone));
     setRegistering(ev);
   };
 
   const submitRegistration = async () => {
     if (!registering) return;
     if (!form.option_id) return toast.error("Escolha uma opção de inscrição.");
-    if (form.full_name.trim().length < 2) return toast.error("Indique o seu nome completo.");
-    if (!isValidEmail(form.email)) return toast.error("Indique um email válido.");
-    if (!isValidPhone(form.phone)) return toast.error("Indique um número de telemóvel válido.");
+    if (form.full_name.trim().length < 2) { setEditDetails(true); return toast.error("Indique o seu nome completo."); }
+    if (!isValidPhone(form.phone)) { setEditDetails(true); return toast.error("Indique um número de telemóvel válido."); }
 
     setSubmitting(true);
     const { data, error } = await supabase.rpc("register_for_event" as never, {
       _event_id: registering.id,
       _option_id: form.option_id,
       _full_name: form.full_name.trim(),
-      _email: form.email.trim(),
+      _email: user?.email ?? "", // o servidor usa sempre o email da conta
       _phone: form.phone.trim(),
       _notes: form.notes.trim() || null,
       _auto_renew: form.auto_renew,
@@ -670,21 +677,34 @@ const Events = () => {
                   />
                 </div>
               )}
-              <div className="space-y-1.5">
-                <Label htmlFor="reg-name">Nome completo</Label>
-                <Input id="reg-name" autoComplete="name" required value={form.full_name} maxLength={120}
-                  onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="reg-email">Email</Label>
-                <Input id="reg-email" type="email" autoComplete="email" required value={form.email} maxLength={254}
-                  onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="reg-phone">Telemóvel</Label>
-                <Input id="reg-phone" type="tel" autoComplete="tel" required placeholder="9XX XXX XXX" value={form.phone} maxLength={30}
-                  onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
-              </div>
+              {editDetails ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="reg-name">Nome completo</Label>
+                    <Input id="reg-name" autoComplete="name" required value={form.full_name} maxLength={120}
+                      onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="reg-phone">Telemóvel</Label>
+                    <Input id="reg-phone" type="tel" autoComplete="tel" required placeholder="9XX XXX XXX" value={form.phone} maxLength={30}
+                      onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    Email: <span className="text-foreground">{form.email}</span> <span className="text-xs">(o da sua conta)</span>
+                  </p>
+                </>
+              ) : (
+                <div className="rounded-xl bg-muted/50 px-4 py-3 text-sm space-y-0.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="font-medium">{form.full_name}</p>
+                    <button type="button" className="text-xs text-primary hover:underline shrink-0" onClick={() => setEditDetails(true)}>
+                      Alterar
+                    </button>
+                  </div>
+                  <p className="text-muted-foreground">{form.phone}</p>
+                  <p className="text-muted-foreground break-all">{form.email}</p>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="reg-notes">Observações <span className="text-muted-foreground font-normal">(opcional)</span></Label>
                 <Textarea id="reg-notes" rows={3} value={form.notes} maxLength={1000}
