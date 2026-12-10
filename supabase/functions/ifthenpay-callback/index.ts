@@ -2,6 +2,16 @@
 // Public endpoint (no JWT) — security relies on the anti-phishing key in query string.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** APP_URL está guardado como "//www.umavatar.pt" (sem protocolo): nos emails os links e o
+ *  logótipo precisam de https:// para funcionar. */
+function emailAppUrl(): string {
+  let u = (Deno.env.get("APP_URL") ?? "").trim() || "https://www.umavatar.pt";
+  if (u.startsWith("//")) u = `https:${u}`;
+  else if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
+  return u.replace(/\/+$/, "");
+}
+
+
 async function sendConfirmationEmail(
   toEmail: string,
   credits: number,
@@ -11,7 +21,7 @@ async function sendConfirmationEmail(
   const resendKey = Deno.env.get("RESEND_API_KEY");
   if (!resendKey) return;
 
-  const appUrl = Deno.env.get("APP_URL") ?? "https://umavatar.pt";
+  const appUrl = emailAppUrl();
   const creditLabel = credits === 1 ? "crédito" : "créditos";
   const html = `<!DOCTYPE html>
 <html lang="pt">
@@ -106,7 +116,7 @@ async function sendAdminNotification(
   const resendKey = Deno.env.get("RESEND_API_KEY");
   if (!resendKey) return;
 
-  const appUrl = Deno.env.get("APP_URL") ?? "https://umavatar.pt";
+  const appUrl = emailAppUrl();
   const creditLabel = credits === 1 ? "crédito" : "créditos";
   const now = new Date().toLocaleString("pt-PT", { timeZone: "Europe/Lisbon", dateStyle: "short", timeStyle: "short" });
   const html = `<!DOCTYPE html>
