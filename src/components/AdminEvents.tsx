@@ -369,8 +369,8 @@ const AdminEvents = () => {
 
     const partsPayload = [];
     for (const [i, p] of f.parts.entries()) {
-      const label = f.multi ? `"${p.name || `Parte ${i + 1}`}"` : "o evento";
-      if (f.multi && !p.name.trim()) return toast.error(`Dê um nome à parte ${i + 1}.`);
+      const label = f.multi ? `"${p.name || `Actividade ${i + 1}`}"` : "o evento";
+      if (f.multi && !p.name.trim()) return toast.error(`Dê um nome à actividade ${i + 1}.`);
       if (!p.date) return toast.error(`Escolha a data de ${label}.`);
       if (!p.start_time) return toast.error(`Indique a hora de início de ${label}.`);
       if (p.maps_url.trim() && !isHttps(p.maps_url)) return toast.error(`O link do mapa de ${label} tem de começar por https://`);
@@ -625,7 +625,7 @@ const AdminEvents = () => {
 
         {evParts.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 mb-3">
-            <span className="text-xs text-muted-foreground mr-1">Parte:</span>
+            <span className="text-xs text-muted-foreground mr-1">Actividade:</span>
             {[{ id: "all", name: "Todas" }, ...evParts].map((p) => (
               <button
                 key={p.id}
@@ -790,12 +790,12 @@ const AdminEvents = () => {
         {form.multi && (
           <div className="sm:col-span-6 flex items-end gap-2">
             <div className="flex-1 space-y-1.5">
-              <Label htmlFor={`pn-${p.id}`}>Nome da parte *</Label>
+              <Label htmlFor={`pn-${p.id}`}>Nome da actividade *</Label>
               <Input id={`pn-${p.id}`} placeholder="Ex.: Curso presencial, Curso online, Meditações online"
                 value={p.name} onChange={(e) => setPart(p.id, { name: e.target.value })} />
             </div>
             {form.parts.length > 1 && (
-              <Button type="button" variant="ghost" size="icon" className="text-destructive" title="Apagar parte"
+              <Button type="button" variant="ghost" size="icon" className="text-destructive" title="Apagar actividade"
                 onClick={() => removePart(p.id)}>
                 <Trash2 className="w-4 h-4" />
               </Button>
@@ -857,7 +857,7 @@ const AdminEvents = () => {
           <Textarea id={`pi-${p.id}`} rows={2} placeholder="Ex.: link Zoom, morada exacta, o que trazer."
             value={p.private_info} onChange={(e) => setPart(p.id, { private_info: e.target.value })} />
           <p className="text-xs text-muted-foreground">
-            Só aparece a quem tem {form.multi ? "esta parte na sua opção" : "inscrição"}, a partir do dia anterior à primeira sessão.
+            Só aparece a quem tem {form.multi ? "esta actividade na sua opção" : "inscrição"}, a partir do dia anterior à primeira sessão.
           </p>
         </div>
       </div>
@@ -1018,7 +1018,7 @@ const AdminEvents = () => {
             <div className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
               <div>
                 <Label htmlFor="ev-multi" className="cursor-pointer flex items-center gap-2">
-                  <Layers className="w-4 h-4" /> Várias partes e opções de inscrição
+                  <Layers className="w-4 h-4" /> Várias actividades e opções de inscrição
                 </Label>
                 <p className="text-xs text-muted-foreground">
                   Para eventos com curso, sessões online, meditações semanais e packs com preços diferentes.
@@ -1037,11 +1037,11 @@ const AdminEvents = () => {
               />
             </div>
 
-            {/* Partes */}
+            {/* Actividades */}
             {form.multi ? (
               <div className="space-y-3">
                 <div>
-                  <h3 className="font-medium">Partes do evento</h3>
+                  <h3 className="font-medium">Actividades do evento</h3>
                   <p className="text-xs text-muted-foreground">As actividades, cada uma com a sua data, local, vagas e link.</p>
                 </div>
                 {form.parts.map((p, i) => (
@@ -1050,7 +1050,7 @@ const AdminEvents = () => {
                   </div>
                 ))}
                 <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={addPart}>
-                  <Plus className="w-4 h-4" /> Acrescentar parte
+                  <Plus className="w-4 h-4" /> Acrescentar actividade
                 </Button>
               </div>
             ) : (
@@ -1062,7 +1062,7 @@ const AdminEvents = () => {
               <div className="space-y-3">
                 <div>
                   <h3 className="font-medium">Opções de inscrição</h3>
-                  <p className="text-xs text-muted-foreground">O que as pessoas escolhem, com o preço e as partes incluídas.</p>
+                  <p className="text-xs text-muted-foreground">O que as pessoas escolhem, com o preço e as actividades incluídas.</p>
                 </div>
                 {form.options.map((o, i) => (
                   <div key={o.id} className={`rounded-xl border p-4 space-y-3 ${o.active ? "border-border" : "border-dashed border-border opacity-70"}`}>
@@ -1095,7 +1095,7 @@ const AdminEvents = () => {
                                 on ? "bg-primary text-primary-foreground border-primary" : "border-border hover:bg-muted"
                               }`}>
                               {on && <Check className="w-3 h-3 inline mr-1" />}
-                              {p.name || `Parte ${pi + 1}`}
+                              {p.name || `Actividade ${pi + 1}`}
                             </button>
                           );
                         })}
@@ -1123,7 +1123,7 @@ const AdminEvents = () => {
                       </select>
                       {o.requires_series_id && (
                         <p className="text-xs text-muted-foreground">
-                          Preço especial. Quem tem direito vê esta opção em vez da opção normal com as mesmas partes.
+                          Preço especial. Quem tem direito vê esta opção em vez da opção normal com as mesmas actividades.
                           Crie também a opção normal, para quem não está inscrito.
                         </p>
                       )}
