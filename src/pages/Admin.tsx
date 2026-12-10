@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { supabase } from "@/integrations/supabase/client";
 import { Link, Navigate } from "react-router-dom";
 import {
   AlertTriangle, Loader2,
@@ -23,6 +24,13 @@ const Admin = () => {
   const { user, loading: authLoading } = useAuth();
   const { isAdmin, loading: roleLoading } = useIsAdmin();
   const [active, setActive] = useState("encomendas");
+  // Pedidos de acesso aos eventos por aprovar (número ao lado de "Utilizadores").
+  const [pendingAccess, setPendingAccess] = useState(0);
+  useEffect(() => {
+    if (!isAdmin) return;
+    supabase.from("event_access" as never).select("user_id", { count: "exact", head: true }).eq("status", "pending")
+      .then(({ count }) => setPendingAccess(count ?? 0));
+  }, [isAdmin, active]);
 
   const sections = [
     { id: "encomendas",   label: "Encomendas",   Icon: ShoppingCart },
@@ -107,6 +115,11 @@ const Admin = () => {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 {label}
+                {id === "utilizadores" && pendingAccess > 0 && (
+                  <span className="ml-auto text-[10px] font-semibold min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground inline-flex items-center justify-center">
+                    {pendingAccess}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -128,6 +141,11 @@ const Admin = () => {
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
                 {label}
+                {id === "utilizadores" && pendingAccess > 0 && (
+                  <span className="ml-auto text-[10px] font-semibold min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground inline-flex items-center justify-center">
+                    {pendingAccess}
+                  </span>
+                )}
               </button>
             ))}
           </div>

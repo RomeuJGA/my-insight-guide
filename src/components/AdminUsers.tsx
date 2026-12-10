@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Loader2, Users, RefreshCw, Plus, Minus, Copy, Check } from "lucide-react";
+import { Loader2, Users, RefreshCw, Plus, Minus, Copy, Check, CalendarCheck, X } from "lucide-react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 
 type User = {
@@ -12,6 +13,17 @@ type User = {
   lastSignIn: string | null;
 };
 
+type Access = {
+  user_id: string;
+  status: "pending" | "approved" | "rejected";
+  full_name: string | null;
+  email: string | null;
+  message: string | null;
+  requested_at: string | null;
+};
+
+const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("pt-PT", { day: "numeric", month: "short" }) : "");
+
 const AdminUsers = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
@@ -19,6 +31,9 @@ const AdminUsers = () => {
   const [search, setSearch] = useState("");
   const [adjusting, setAdjusting] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [access, setAccess] = useState<Record<string, Access>>({});
+  const [accessBusy, setAccessBusy] = useState<string | null>(null);
+  const [accessFilter, setAccessFilter] = useState(false);
 
   const copyId = (id: string) => {
     navigator.clipboard.writeText(id);
@@ -34,6 +49,8 @@ const AdminUsers = () => {
       if (err) throw err;
       if (data?.error) throw new Error(data.error);
       setUsers(data?.users ?? []);
+      const { data: acc } = await supabase.from("event_access" as never).select("*");
+      setAccess(Object.fromEntries(((acc ?? []) as unknown as Access[]).map((a) => [a.user_id, a])));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Erro ao carregar utilizadores.");
     } finally {
@@ -64,11 +81,37 @@ const AdminUsers = () => {
     }
   };
 
+  /** Dar, recusar ou retirar o acesso à área de eventos (ao dar, a pessoa recebe um email). */
+  const setEventAccess = async (userId: string, action: "approve" | "reject" | "revoke") => {
+    setAccessBusy(userId);
+    const { data, error: err } = await supabase.functions.invoke("event-access", { body: { action, user_id: userId } });
+    setAccessBusy(null);
+    if (err || data?.error) {
+      let msg = data?.error ?? "Não foi possível alterar o acesso.";
+      try { const b = await (err as { context?: Response })?.context?.json(); if (b?.error) msg = b.error; } catch { /* mensagem genérica */ }
+      toast.error(msg);
+      return;
+    }
+    const u = users.find((x) => x.id === userId);
+    setAccess((prev) => ({
+      ...prev,
+      [userId]: { ...(prev[userId] ?? { user_id: userId, full_name: u?.name ?? null, email: u?.email ?? null, message: null, requested_at: null }), status: data.status },
+    }));
+    if (action === "approve") toast.success(data.email_sent ? "Acesso dado. A pessoa recebeu um email." : "Acesso dado.");
+    else toast.success(action === "reject" ? "Pedido recusado." : "Acesso retirado.");
+  };
+
+  const pending = Object.values(access)
+    .filter((a) => a.status === "pending")
+    .sort((a, b) => +new Date(a.requested_at ?? 0) - +new Date(b.requested_at ?? 0));
+  const approvedCount = Object.values(access).filter((a) => a.status === "approved").length;
+
   const q = search.toLowerCase();
   const filtered = users.filter((u) =>
+    (!accessFilter || access[u.id]?.status === "approved") && (
     u.email.toLowerCase().includes(q) ||
     (u.name ?? "").toLowerCase().includes(q) ||
-    u.id.toLowerCase().includes(q)
+    u.id.toLowerCase().includes(q))
   );
 
   return (
@@ -90,6 +133,47 @@ const AdminUsers = () => {
       <p className="text-xs text-muted-foreground mb-4">
         {users.length} utilizador{users.length !== 1 ? "es" : ""} registados
       </p>
+
+      {pending.length > 0 && (
+        <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 mb-4">
+          <p className="text-sm font-medium mb-3 flex items-center gap-2">
+            <CalendarCheck className="w-4 h-4 text-primary" />
+            Pedidos de acesso aos eventos ({pending.length})
+          </p>
+          <ul className="space-y-3">
+            {pending.map((a) => (
+              <li key={a.user_id} className="flex flex-wrap items-start justify-between gap-3 text-sm">
+                <div className="min-w-0">
+                  <p className="font-medium">{a.full_name ?? "Sem nome"} <span className="text-xs text-muted-foreground font-normal">· {fmtDate(a.requested_at)}</span></p>
+                  <p className="text-xs text-muted-foreground break-all">{a.email}</p>
+                  {a.message && <p className="text-xs mt-1 italic text-foreground/80 whitespace-pre-line">"{a.message}"</p>}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setEventAccess(a.user_id, "approve")}
+                    disabled={accessBusy === a.user_id}
+                    className="inline-flex items-center gap-1 text-xs font-medium px-3 py-1.5 rounded-full bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                  >
+                    {accessBusy === a.user_id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />} Aprovar
+                  </button>
+                  <button
+                    onClick={() => setEventAccess(a.user_id, "reject")}
+                    disabled={accessBusy === a.user_id}
+                    className="inline-flex items-center gap-1 text-xs font-medium px-3 py-1.5 rounded-full border border-border hover:bg-muted disabled:opacity-40"
+                  >
+                    <X className="w-3 h-3" /> Recusar
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <label className="flex items-center gap-2 text-xs text-muted-foreground mb-2 cursor-pointer w-fit">
+        <input type="checkbox" checked={accessFilter} onChange={(e) => setAccessFilter(e.target.checked)} />
+        Só quem tem acesso aos eventos ({approvedCount})
+      </label>
 
       <input
         type="text"
@@ -119,6 +203,7 @@ const AdminUsers = () => {
                 <th className="px-4 py-2 text-left font-medium">Nome</th>
                 <th className="px-4 py-2 text-left font-medium">Email</th>
                 <th className="px-4 py-2 text-left font-medium">UUID</th>
+                <th className="px-4 py-2 text-left font-medium">Eventos</th>
                 <th className="px-4 py-2 text-right font-medium">Créditos</th>
                 <th className="px-4 py-2 text-right font-medium sr-only">Ações</th>
               </tr>
@@ -147,6 +232,37 @@ const AdminUsers = () => {
                         : <Copy className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" />
                       }
                     </button>
+                  </td>
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    {access[u.id]?.status === "approved" ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">Com acesso</span>
+                        <button
+                          onClick={() => window.confirm(`Retirar o acesso aos eventos a ${u.name ?? u.email}?`) && setEventAccess(u.id, "revoke")}
+                          disabled={accessBusy === u.id}
+                          className="text-[11px] text-muted-foreground hover:text-destructive disabled:opacity-40"
+                        >
+                          Retirar
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5">
+                        {access[u.id]?.status === "pending" && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">Pedido</span>
+                        )}
+                        {access[u.id]?.status === "rejected" && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Sem acesso</span>
+                        )}
+                        <button
+                          onClick={() => setEventAccess(u.id, "approve")}
+                          disabled={accessBusy === u.id}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full border border-primary/40 text-primary hover:bg-primary/10 disabled:opacity-40"
+                        >
+                          {accessBusy === u.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <CalendarCheck className="w-3 h-3" />}
+                          Dar acesso
+                        </button>
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-right">
                     <span className={`font-medium tabular-nums ${u.credits > 0 ? "text-primary" : "text-muted-foreground"}`}>

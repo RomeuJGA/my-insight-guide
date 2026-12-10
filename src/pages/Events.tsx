@@ -9,6 +9,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { useProfile } from "@/hooks/useProfile";
 import Navbar from "@/components/Navbar";
+import EventAccessGate from "@/components/EventAccessGate";
+import { useEventAccess } from "@/hooks/useEventAccess";
 import Footer from "@/components/Footer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -96,6 +98,7 @@ const PartLine = ({ part, seatsLeft, hideDate }: { part: EventPart; seatsLeft?: 
 
 const Events = () => {
   const navigate = useNavigate();
+  const { access, loading: accessLoading, refresh: refreshAccess } = useEventAccess();
   const { user, loading: authLoading } = useAuth();
   const { profile } = useProfile();
 
@@ -384,7 +387,14 @@ const Events = () => {
             </p>
           </header>
 
-          {loading ? (
+          {loading || accessLoading ? (
+            <div className="space-y-4">
+              <Skeleton className="h-40 w-full rounded-2xl" />
+              <Skeleton className="h-40 w-full rounded-2xl" />
+            </div>
+          ) : access !== "approved" && myRegs.length === 0 ? (
+            <EventAccessGate access={access} onRequested={refreshAccess} />
+          ) : loading ? (
             <div className="space-y-4">
               <Skeleton className="h-40 w-full rounded-2xl" />
               <Skeleton className="h-40 w-full rounded-2xl" />

@@ -2,6 +2,7 @@ import { LogOut, Shield, Coins, BookMarked, CalendarDays } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
+import { useEventAccess } from "@/hooks/useEventAccess";
 import { useCredits } from "@/hooks/useCredits";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -10,6 +11,7 @@ import logo from "@/assets/logo-umavatar.png";
 const Navbar = () => {
   const { user } = useAuth();
   const { isAdmin } = useIsAdmin();
+  const { access } = useEventAccess();
   const { credits, loading: creditsLoading } = useCredits();
 
   const handleSignOut = async () => {
@@ -51,14 +53,16 @@ const Navbar = () => {
               <BookMarked className="w-4 h-4" />
               <span className="hidden sm:inline">Mensagens</span>
             </Link>
-            <Link
-              to="/eventos"
-              title="Eventos"
-              className="inline-flex items-center gap-1.5 text-sm font-medium px-3 py-2 rounded-full border border-border hover:bg-muted transition-smooth"
-            >
-              <CalendarDays className="w-4 h-4" />
-              <span className="hidden sm:inline">Eventos</span>
-            </Link>
+            {access === "approved" && (
+              <Link
+                to="/eventos"
+                title="Eventos"
+                className="inline-flex items-center gap-1.5 text-sm font-medium px-3 py-2 rounded-full border border-border hover:bg-muted transition-smooth"
+              >
+                <CalendarDays className="w-4 h-4" />
+                <span className="hidden sm:inline">Eventos</span>
+              </Link>
+            )}
             {isAdmin && (
               <Link
                 to="/admin"

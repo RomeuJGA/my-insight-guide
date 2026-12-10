@@ -52,3 +52,11 @@ DROP TABLE IF EXISTS public.events;
 --   DROP FUNCTION public.user_meets_option_requirement(UUID, UUID);
 --   ALTER TABLE public.event_options DROP COLUMN requires_series_id;
 --   (cópia das funções anteriores: backups/functions-before-prereq-20261210.csv)
+
+-- 20261210170000_event_access.sql (acesso só para aprovados):
+--   DROP POLICY "Approved users see published and cancelled events" ON public.events;
+--   CREATE POLICY "Signed-in users see published and cancelled events" ON public.events FOR SELECT
+--     TO authenticated USING (status IN ('published', 'cancelled'));
+--   repor register_for_event e process_event_renewals de 20261210150000; depois
+--   DROP FUNCTION public.request_event_access(TEXT, TEXT); DROP FUNCTION public.my_event_access();
+--   DROP FUNCTION public.has_event_access(UUID); DROP TABLE public.event_access;

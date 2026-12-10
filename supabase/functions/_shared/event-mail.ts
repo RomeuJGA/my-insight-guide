@@ -100,7 +100,9 @@ const button = (href: string, label: string, primary = true) =>
     primary ? "background:#1a2e22;color:#ffffff;" : "background:#ffffff;color:#1a2e22;border:1px solid #1a2e22;"
   }">${esc(label)}</a>`;
 
-function layout(appUrl: string, title: string, intro: string, body: string) {
+const DEFAULT_FOOTER = "Recebeu este email porque se inscreveu num evento em";
+
+function layout(appUrl: string, title: string, intro: string, body: string, footer = DEFAULT_FOOTER) {
   return `<!DOCTYPE html>
 <html lang="pt"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f7f5f0;font-family:Georgia,serif;">
@@ -115,7 +117,7 @@ function layout(appUrl: string, title: string, intro: string, body: string) {
         ${body}
       </td></tr>
       <tr><td style="padding:20px 40px 28px;border-top:1px solid #eee;font-family:Arial,sans-serif;font-size:12px;color:#999;line-height:1.6;">
-        Recebeu este email porque se inscreveu num evento em <a href="${appUrl}" style="color:#999;">umavatar.pt</a>.
+        ${esc(footer)} <a href="${appUrl}" style="color:#999;">umavatar.pt</a>.
       </td></tr>
     </table>
   </td></tr></table>
@@ -246,3 +248,18 @@ export const appUrl = () => {
   else if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
   return u.replace(/\/+$/, "");
 };
+
+/** Email enviado quando o administrador dá acesso à área de eventos. */
+export function buildAccessApprovedEmail(name: string | null, appUrl: string) {
+  const first = (name ?? "").trim().split(/\s+/)[0];
+  const subject = "O seu acesso aos eventos do Um Ävatar foi aprovado";
+  const html = layout(
+    appUrl,
+    "Acesso aprovado",
+    `${first ? `Olá ${esc(first)}, o` : "O"} seu acesso à área de eventos do Um Ävatar foi aprovado. Já pode ver os próximos eventos e inscrever-se.`,
+    `<p style="margin:0 0 8px;">${button(`${appUrl}/eventos`, "Ver os eventos")}</p>
+     <p style="margin:18px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#888;line-height:1.6;">Entre com o mesmo email com que criou a sua conta.</p>`,
+    "Recebeu este email porque tem uma conta em",
+  );
+  return { subject, html };
+}
