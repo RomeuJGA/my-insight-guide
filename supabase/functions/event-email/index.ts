@@ -9,7 +9,7 @@
 // POST { type: "test", to, kinds: [...] } envia exemplos com os dados do evento publicado mais recente.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, getAuthedUser, isAdmin, jsonResponse } from "../_shared/auth.ts";
-import { appUrl, buildEmail, loadRegistrationContext, MailKind, RegistrationContext, sendMail } from "../_shared/event-mail.ts";
+import { appUrl, buildEmail, loadPrivateInfo, loadRegistrationContext, MailKind, RegistrationContext, sendMail } from "../_shared/event-mail.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -33,6 +33,7 @@ Deno.serve(async (req) => {
       const { data: tok } = await admin.from("event_action_tokens")
         .upsert({ registration_id: ctx.reg.id }, { onConflict: "registration_id" }).select("token").single();
       const results: Record<string, boolean> = {};
+      ctx.access = await loadPrivateInfo(admin, ctx.parts.map((p) => p.id));
       for (const k of kinds) {
         const { subject, html } = buildEmail(k, ctx, appUrl(), tok?.token);
         results[k] = await sendMail(to || ctx.reg.email, `[TESTE] ${subject}`, html);
@@ -86,10 +87,25 @@ Deno.serve(async (req) => {
     return jsonResponse({ ok: true, skipped: "já enviado" });
   }
 
+  // Inscrição já na véspera (ou no dia): o email leva logo o local e o acesso, em vez do lembrete.
+  let dueNow: string[] = [];
+  if (type === "registration") {
+    const { data: vis } = await admin.rpc("parts_info_visible", { _part_ids: ctx.parts.map((p) => p.id) });
+    dueNow = ((vis ?? []) as (string | Record<string, string>)[])
+      .map((x) => (typeof x === "string" ? x : x.parts_info_visible));
+    ctx.access = await loadPrivateInfo(admin, dueNow);
+  }
+
   const { subject, html } = buildEmail(type as MailKind, ctx, appUrl());
   const sent = await sendMail(ctx.reg.email, subject, html);
   if (sent && type === "registration") {
     await admin.from("event_registrations").update({ confirmation_sent_at: new Date().toISOString() }).eq("id", registrationId);
+    if (dueNow.length) {
+      await admin.from("event_reminder_log").upsert(
+        dueNow.map((part_id) => ({ registration_id: registrationId, part_id })),
+        { onConflict: "registration_id,part_id", ignoreDuplicates: true },
+      );
+    }
   }
   return jsonResponse({ ok: sent });
 });

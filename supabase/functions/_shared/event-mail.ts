@@ -7,7 +7,8 @@ export type MailKind =
   | "payment_confirmed"
   | "renewed"
   | "renewal_no_seats"
-  | "renewal_option_unavailable";
+  | "renewal_option_unavailable"
+  | "reminder";
 
 type Part = {
   id: string; name: string; starts_at: string; ends_at: string | null; recurrence: string;
@@ -24,7 +25,17 @@ export type RegistrationContext = {
   option: { id: string; name: string; price_eur: number | null; pay_on_day: boolean };
   parts: Part[];
   autoRenew: boolean;
+  /** Informação reservada (link Zoom, etc.) já visível, por actividade. */
+  access?: Record<string, string>;
 };
+
+/** Informação reservada das actividades indicadas (só o servidor a lê). */
+export async function loadPrivateInfo(admin: SupabaseClient, partIds: string[]): Promise<Record<string, string>> {
+  if (!partIds.length) return {};
+  const { data } = await admin.from("event_part_private").select("part_id, info").in("part_id", partIds);
+  return Object.fromEntries(((data ?? []) as { part_id: string; info: string }[])
+    .filter((x) => x.info?.trim()).map((x) => [x.part_id, x.info]));
+}
 
 export async function loadRegistrationContext(admin: SupabaseClient, registrationId: string): Promise<RegistrationContext | null> {
   const { data: reg } = await admin.from("event_registrations").select("*").eq("id", registrationId).maybeSingle();
@@ -148,6 +159,21 @@ function summaryBox(ctx: RegistrationContext) {
   </td></tr></table>`;
 }
 
+/** Texto com links clicáveis. */
+const linkify = (s: string) =>
+  nl2br(s).replace(/(https?:\/\/[^\s<]+)/g, (u) => `<a href="${u}" style="color:#1a2e22;word-break:break-all;">${u}</a>`);
+
+/** Caixa com o link / informações de acesso de cada actividade (ex.: Zoom). */
+function accessBox(ctx: RegistrationContext) {
+  const items = ctx.parts.filter((p) => ctx.access?.[p.id]);
+  if (!items.length) return "";
+  return items.map((p) => `
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#e8f0ea;border-radius:12px;margin-bottom:20px;"><tr><td style="padding:18px 22px;">
+    <p style="margin:0 0 6px;font-family:Arial,sans-serif;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#4a6b55;">Acesso${items.length > 1 ? ` · ${esc(p.name)}` : ""}</p>
+    <p style="margin:0;font-family:Arial,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">${linkify(ctx.access![p.id])}</p>
+  </td></tr></table>`).join("");
+}
+
 function paymentBox(ctx: RegistrationContext) {
   const price = money(ctx.option.price_eur);
   if (ctx.reg.payment_status === "paid" || !price || price === "Gratuito") return "";
@@ -167,7 +193,8 @@ function deadlineNote(ctx: RegistrationContext) {
   if (!dl) return "";
   return `<p style="margin:20px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#888;line-height:1.6;">
     Pode mudar de opção ou cancelar até ${esc(fmtDeadline(dl))} (24 horas antes da primeira sessão).
-    O link e as informações de acesso aparecem na sua área privada a partir do dia anterior.
+    Na véspera enviamos-lhe um lembrete com o local e, nas sessões online, o link de acesso
+    (que também aparece na sua área privada a partir do dia anterior).
   </p>`;
 }
 
@@ -179,7 +206,7 @@ export function buildEmail(kind: MailKind, ctx: RegistrationContext, appUrl: str
       return {
         subject: `Inscrição confirmada: ${ctx.event.title}`,
         html: layout(appUrl, "Está inscrito!", `Olá ${esc(first)}, obrigado pela sua inscrição. Aqui fica o resumo e a informação para o pagamento.`,
-          summaryBox(ctx) + paymentBox(ctx) +
+          summaryBox(ctx) + accessBox(ctx) + paymentBox(ctx) +
           button(area, ctx.reg.payment_status === "paid" ? "Ver a minha inscrição" : "Enviar comprovativo") +
           (ctx.autoRenew ? `<p style="margin:18px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#555;">A renovação automática está ligada: no início de cada mês será inscrito no evento seguinte com a mesma opção. Pode desligá-la na sua área privada.</p>` : "") +
           deadlineNote(ctx)),
@@ -195,7 +222,7 @@ export function buildEmail(kind: MailKind, ctx: RegistrationContext, appUrl: str
         subject: `Pagamento confirmado: ${ctx.event.title}`,
         html: layout(appUrl, "Pagamento confirmado", `Olá ${esc(first)}, recebemos o seu pagamento. Está tudo tratado. Até breve!`,
           summaryBox(ctx) + button(area, "Ver a minha inscrição") +
-          `<p style="margin:20px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#888;line-height:1.6;">O link e as informações de acesso aparecem na sua área privada a partir do dia anterior a cada sessão.</p>`),
+          `<p style="margin:20px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#888;line-height:1.6;">Na véspera enviamos-lhe um lembrete com o local e, nas sessões online, o link de acesso.</p>`),
       };
     case "renewed": {
       const link = `${appUrl}/renovacao/${token}`;
@@ -209,6 +236,13 @@ export function buildEmail(kind: MailKind, ctx: RegistrationContext, appUrl: str
           `<p style="margin:12px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#888;line-height:1.6;">Se não fizer nada, a inscrição mantém-se.</p>`),
       };
     }
+    case "reminder":
+      return {
+        subject: `Lembrete: ${ctx.event.title}`,
+        html: layout(appUrl, "Até breve!",
+          `Olá ${esc(first)}, lembramos a sua inscrição em «${esc(ctx.event.title)}». Aqui tem a data, o local${ctx.access && Object.keys(ctx.access).length ? " e o acesso" : ""}.`,
+          summaryBox(ctx) + accessBox(ctx) + paymentBox(ctx) + button(area, "Ver a minha inscrição")),
+      };
     case "renewal_no_seats":
     case "renewal_option_unavailable":
       return {
