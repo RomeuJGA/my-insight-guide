@@ -16,3 +16,7 @@ DROP FUNCTION IF EXISTS public.list_events();
 DROP TABLE IF EXISTS public.event_private_info;
 DROP TABLE IF EXISTS public.event_registrations;
 DROP TABLE IF EXISTS public.events;
+
+-- Desfaz 20261210090000_schedule_event_cleanup.sql
+-- SELECT cron.unschedule('cleanup-event-data');
+-- SELECT vault.delete_secret? (apagar o segredo 'cleanup_anon_key' no painel Vault)

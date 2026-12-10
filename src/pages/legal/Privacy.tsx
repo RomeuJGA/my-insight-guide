@@ -150,7 +150,7 @@ const Privacy = () => (
             </tr>
             <tr>
               <td className={cellCls}>Inscrições em eventos e comprovativos de pagamento</td>
-              <td className={cellCls}>Apagados quando o utilizador cancela a inscrição; caso contrário, até 12 meses após a data do evento</td>
+              <td className={cellCls}>Apagados quando o utilizador cancela a inscrição; caso contrário, apagados automaticamente 6 meses após a data do evento</td>
             </tr>
             <tr>
               <td className={cellCls}>Logs de infraestrutura (IPs, logs)</td>
