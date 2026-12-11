@@ -156,6 +156,10 @@ const AdminEvents = () => {
   const [announced, setAnnounced] = useState<Record<string, { sent_at: string; sent_count: number }>>({});
   const [announcing, setAnnouncing] = useState<string | null>(null);
   const [lastDaySent, setLastDaySent] = useState<Record<string, { sent_at: string; sent_count: number }>>({});
+  /** Emails em espera (limite diário do Resend), por evento: avisos e lembretes do último dia. */
+  const [waiting, setWaiting] = useState<Record<string, { announcement: number; last_day: number }>>({});
+  /** Inscrições cuja confirmação está na fila de espera. */
+  const [confirmWaiting, setConfirmWaiting] = useState<Set<string>>(new Set());
   const [pendingDraft, setPendingDraft] = useState<Draft | null>(() => readDraft());
 
   // Guarda o formulário a cada alteração enquanto o editor está aberto.
@@ -219,12 +223,19 @@ const AdminEvents = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [d, r, a, ld] = await Promise.all([
+      const [d, r, a, ld, w] = await Promise.all([
         loadEventsData(),
         supabase.from("event_registrations" as never).select("event_id, option_id"),
         supabase.from("event_announcements" as never).select("event_id, sent_at, sent_count"),
         supabase.from("event_deadline_reminders" as never).select("event_id, sent_at, sent_count"),
+        supabase.from("email_outbox" as never).select("event_id, kind")
+          .in("kind", ["announcement", "last_day"]).in("status", ["pending", "sending"]),
       ]);
+      const wmap: Record<string, { announcement: number; last_day: number }> = {};
+      for (const x of (w.data ?? []) as unknown as { event_id: string; kind: "announcement" | "last_day" }[]) {
+        (wmap[x.event_id] ??= { announcement: 0, last_day: 0 })[x.kind]++;
+      }
+      setWaiting(wmap);
       setLastDaySent(Object.fromEntries(((ld.data ?? []) as unknown as { event_id: string; sent_at: string; sent_count: number }[])
         .map((x) => [x.event_id, { sent_at: x.sent_at, sent_count: x.sent_count }])));
       if (r.error) throw r.error;
@@ -534,7 +545,10 @@ const AdminEvents = () => {
         toast.info("O aviso deste evento já tinha sido enviado.");
       } else {
         const n = data?.sent ?? 0;
-        toast.success(n === 0 ? "Aviso: não havia ninguém para avisar." : `Aviso enviado a ${n} ${n === 1 ? "pessoa" : "pessoas"}.`);
+        const w = data?.waiting ?? 0;
+        if (n === 0 && w === 0) toast.success("Aviso: não havia ninguém para avisar.");
+        else toast.success(`Aviso enviado a ${n} ${n === 1 ? "pessoa" : "pessoas"}.`
+          + (w ? ` ${w} ficam em espera e saem automaticamente nos próximos dias (limite diário de emails).` : ""));
       }
     } catch {
       toast.error("Não foi possível enviar o aviso.");
@@ -577,6 +591,13 @@ const AdminEvents = () => {
       .order("created_at", { ascending: true });
     if (error) toast.error(errorText(error));
     else setRegs((rows ?? []) as unknown as Registration[]);
+    const { data: queued } = await supabase
+      .from("email_outbox" as never)
+      .select("registration_id")
+      .eq("event_id", ev.id)
+      .eq("kind", "registration")
+      .in("status", ["pending", "sending"]);
+    setConfirmWaiting(new Set(((queued ?? []) as unknown as { registration_id: string }[]).map((x) => x.registration_id)));
     const { data: subs } = await supabase
       .from("event_subscriptions" as never)
       .select("user_id")
@@ -613,8 +634,24 @@ const AdminEvents = () => {
 
   const markPaid = async (reg: Registration) => {
     await updateReg(reg, { payment_status: "paid", rejection_reason: null }, `${reg.full_name}: pagamento confirmado.`);
-    if (await sendEventEmail("payment_confirmed", reg.id)) toast.success(`Email de pagamento confirmado enviado a ${reg.email}.`);
+    const sent = await sendEventEmail("payment_confirmed", reg.id);
+    if (sent === "sent") toast.success(`Email de pagamento confirmado enviado a ${reg.email}.`);
+    else if (sent === "queued") toast.info("O email de pagamento confirmado ficou em espera (limite diário) e sai mais tarde.");
     else toast.error("O pagamento ficou marcado, mas o email não foi enviado.");
+  };
+
+  /** Volta a enviar a confirmação de inscrição (ex.: a pessoa diz que não a recebeu). */
+  const resendConfirmation = async (reg: Registration) => {
+    setBusyReg(reg.id);
+    const sent = await sendEventEmail("registration", reg.id, true);
+    setBusyReg(null);
+    if (sent === "sent") {
+      toast.success(`Confirmação reenviada a ${reg.email}.`);
+      setConfirmWaiting((prev) => { const n = new Set(prev); n.delete(reg.id); return n; });
+    } else if (sent === "queued") {
+      toast.info("O limite diário de emails foi atingido. A confirmação fica em espera e sai mais tarde.");
+      setConfirmWaiting((prev) => new Set(prev).add(reg.id));
+    } else toast.error("Não foi possível enviar a confirmação.");
   };
   const unmarkPaid = (reg: Registration) =>
     updateReg(reg, { payment_status: reg.proof_path ? "proof_submitted" : "unpaid" }, `${reg.full_name}: pagamento desmarcado.`);
@@ -786,8 +823,14 @@ const AdminEvents = () => {
                         {" · "}
                         <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="hover:text-foreground">{r.phone}</a>
                       </p>
-                      {(r.source === "renewal" || r.source === "admin" || !r.user_id || renewers.has(r.user_id ?? "") || prereq[r.user_id ?? ""]) && (
+                      {(r.source === "renewal" || r.source === "admin" || !r.user_id || renewers.has(r.user_id ?? "") || prereq[r.user_id ?? ""] || confirmWaiting.has(r.id)) && (
                         <p className="flex flex-wrap gap-1 mt-1">
+                          {confirmWaiting.has(r.id) && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                              title="O limite diário de emails foi atingido. A confirmação sai automaticamente mais tarde.">
+                              Confirmação em espera
+                            </span>
+                          )}
                           {r.source === "admin" && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Inscrito pelo administrador</span>
                           )}
@@ -858,6 +901,10 @@ const AdminEvents = () => {
                         {evOptions.map((x) => <option key={x.id} value={x.id}>{x.name}{x.active ? "" : " (escondida)"}</option>)}
                       </select>
                     )}
+                    <Button size="sm" variant="ghost" className="rounded-full h-8" disabled={busyReg === r.id}
+                      onClick={() => resendConfirmation(r)}>
+                      <Mail className="w-3.5 h-3.5" /> Reenviar confirmação
+                    </Button>
                     <Button size="sm" variant="ghost" className="rounded-full h-8 text-destructive hover:text-destructive ml-auto"
                       disabled={busyReg === r.id} onClick={() => removeReg(r)}>
                       <Trash2 className="w-3.5 h-3.5" /> Remover
@@ -1052,13 +1099,15 @@ const AdminEvents = () => {
                     {announced[ev.id] && (
                       <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
                         <Mail className="w-3 h-3" />
-                        Aviso enviado a {announced[ev.id].sent_count} {announced[ev.id].sent_count === 1 ? "pessoa" : "pessoas"} · {fmtShort(announced[ev.id].sent_at)}
+                        Aviso enviado a {announced[ev.id].sent_count} {announced[ev.id].sent_count === 1 ? "pessoa" : "pessoas"}
+                        {waiting[ev.id]?.announcement ? `, ${waiting[ev.id].announcement} em espera` : ""} · {fmtShort(announced[ev.id].sent_at)}
                       </p>
                     )}
                     {lastDaySent[ev.id] && (
                       <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
                         <Mail className="w-3 h-3" />
-                        Lembrete do último dia enviado a {lastDaySent[ev.id].sent_count} {lastDaySent[ev.id].sent_count === 1 ? "pessoa" : "pessoas"} · {fmtShort(lastDaySent[ev.id].sent_at)}
+                        Lembrete do último dia enviado a {lastDaySent[ev.id].sent_count} {lastDaySent[ev.id].sent_count === 1 ? "pessoa" : "pessoas"}
+                        {waiting[ev.id]?.last_day ? `, ${waiting[ev.id].last_day} em espera` : ""} · {fmtShort(lastDaySent[ev.id].sent_at)}
                       </p>
                     )}
                   </div>

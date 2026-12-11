@@ -257,21 +257,7 @@ export function buildEmail(kind: MailKind, ctx: RegistrationContext, appUrl: str
 }
 
 export async function sendMail(to: string, subject: string, html: string): Promise<boolean> {
-  const key = Deno.env.get("RESEND_API_KEY");
-  if (!key) {
-    console.error("RESEND_API_KEY em falta");
-    return false;
-  }
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: "Um Ävatar <noreply@umavatar.pt>", to: [to], subject, html }),
-  });
-  if (!res.ok) {
-    console.error("Resend:", res.status, await res.text());
-    return false;
-  }
-  return true;
+  return (await resendSend({ to, subject, html })).ok;
 }
 
 /** Endereço do site para os links do email. APP_URL está guardado como "//www.umavatar.pt"
@@ -390,29 +376,165 @@ export function buildAnnouncementEmail(
   return { subject, html };
 }
 
-/** Envia vários emails de uma vez (Resend, até 100 por pedido). Devolve quantos foram aceites. */
-export async function sendMailBatch(items: { to: string; subject: string; html: string; unsubscribeUrl?: string }[]): Promise<number> {
+
+// ---------- Envio pelo Resend, com fila de espera ----------
+//
+// O plano gratuito do Resend aceita 100 emails por dia. Quando um email importante falha,
+// fica na tabela email_outbox e o envio de hora a hora (event-reminders) volta a tentar.
+// Os avisos em massa (novo evento, último dia) passam sempre pela fila, com um tecto diário.
+
+const FROM = "Um Ävatar <noreply@umavatar.pt>";
+/** Máximo de avisos em massa por dia (o resto do limite do Resend fica para as confirmações). */
+export const BULK_DAILY_CAP = 60;
+
+type Mail = { to: string; subject: string; html: string; headers?: Record<string, string> | null };
+type SendResult =
+  | { ok: true }
+  | { ok: false; quota: boolean; final: boolean; error: string };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const payload = (m: Mail) => ({ from: FROM, to: [m.to], subject: m.subject, html: m.html, ...(m.headers ? { headers: m.headers } : {}) });
+
+async function resendPost(path: string, body: unknown, retryRate = true): Promise<SendResult> {
   const key = Deno.env.get("RESEND_API_KEY");
   if (!key) {
     console.error("RESEND_API_KEY em falta");
-    return 0;
+    return { ok: false, quota: false, final: false, error: "RESEND_API_KEY em falta" };
   }
-  let ok = 0;
-  for (let i = 0; i < items.length; i += 100) {
-    const chunk = items.slice(i, i + 100);
-    const res = await fetch("https://api.resend.com/emails/batch", {
+  let res: Response;
+  try {
+    res = await fetch(`https://api.resend.com${path}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify(chunk.map((m) => ({
-        from: "Um Ävatar <noreply@umavatar.pt>",
-        to: [m.to],
-        subject: m.subject,
-        html: m.html,
-        ...(m.unsubscribeUrl ? { headers: { "List-Unsubscribe": `<${m.unsubscribeUrl}>` } } : {}),
-      }))),
+      body: JSON.stringify(body),
     });
-    if (res.ok) ok += chunk.length;
-    else console.error("Resend batch:", res.status, await res.text());
+  } catch (e) {
+    return { ok: false, quota: false, final: false, error: `rede: ${e}` };
   }
-  return ok;
+  if (res.ok) return { ok: true };
+  const text = await res.text();
+  const quota = res.status === 429 && /quota/i.test(text);
+  // Demasiados pedidos por segundo (não é o limite diário): espera e tenta uma vez.
+  if (res.status === 429 && !quota && retryRate) {
+    await sleep(1200);
+    return resendPost(path, body, false);
+  }
+  console.error("Resend:", res.status, text);
+  return { ok: false, quota, final: res.status === 400 || res.status === 422, error: `${res.status} ${text}` };
+}
+
+const resendSend = (m: Mail) => resendPost("/emails", payload(m));
+
+/** Dados guardados com o email na fila (para saber o que actualizar quando sair). */
+export type QueueInfo = {
+  kind: string;
+  priority?: 1 | 2 | 3;
+  user_id?: string | null;
+  event_id?: string | null;
+  registration_id?: string | null;
+  subscription_id?: string | null;
+  /** Depois desta data o email já não faz sentido e é descartado. */
+  expires_at?: string | null;
+};
+
+/** Põe emails na fila de espera. */
+export async function enqueueMails(admin: SupabaseClient, items: (Mail & QueueInfo)[], lastError?: string): Promise<boolean> {
+  if (!items.length) return true;
+  const rows = items.map((m) => ({
+    to_email: m.to, subject: m.subject, html: m.html, headers: m.headers ?? null,
+    kind: m.kind, priority: m.priority ?? 1, user_id: m.user_id ?? null, event_id: m.event_id ?? null,
+    registration_id: m.registration_id ?? null, subscription_id: m.subscription_id ?? null,
+    expires_at: m.expires_at ?? null, last_error: lastError ? lastError.slice(0, 500) : null,
+  }));
+  for (let i = 0; i < rows.length; i += 500) {
+    const { error } = await admin.from("email_outbox").insert(rows.slice(i, i + 500));
+    if (error) {
+      console.error("email_outbox:", error);
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Envia já; se falhar (ex.: limite diário), fica na fila e sai mais tarde. */
+export async function deliverMail(admin: SupabaseClient, mail: Mail, q: QueueInfo): Promise<"sent" | "queued" | "failed"> {
+  const r = await resendSend(mail);
+  if (r.ok) return "sent";
+  if (r.final) return "failed";
+  return (await enqueueMails(admin, [{ ...mail, ...q }], r.error)) ? "queued" : "failed";
+}
+
+type OutboxRow = { id: string; to_email: string; subject: string; html: string; headers: Record<string, string> | null; priority: number };
+
+/** Envia o que está na fila: primeiro os importantes, depois os avisos (até ao tecto diário).
+ *  Pára quando o Resend diz que o limite acabou; o resto fica para a hora seguinte. */
+export async function flushOutbox(admin: SupabaseClient, limit = 80): Promise<{ sent: number; failed: number; waiting: number; quota: boolean }> {
+  const { data, error } = await admin.rpc("claim_email_outbox", { _limit: limit, _bulk_cap: BULK_DAILY_CAP });
+  if (error) {
+    console.error("claim_email_outbox:", error);
+    return { sent: 0, failed: 0, waiting: 0, quota: false };
+  }
+  const rows = (data ?? []) as OutboxRow[];
+  const done = (ids: string[]) => ids.length ? admin.rpc("email_outbox_sent", { _ids: ids }) : null;
+  const fail = (ids: string[], err: string, count: boolean, final: boolean) =>
+    ids.length ? admin.rpc("email_outbox_failed", { _ids: ids, _error: err, _count_attempt: count, _final: final }) : null;
+  const toMail = (r: OutboxRow): Mail => ({ to: r.to_email, subject: r.subject, html: r.html, headers: r.headers });
+
+  let sent = 0, failed = 0, quota = false;
+  const single = rows.filter((r) => r.priority < 3);
+  const bulk = rows.filter((r) => r.priority === 3);
+
+  for (let i = 0; i < single.length; i++) {
+    const r = single[i];
+    const res = await resendSend(toMail(r));
+    if (res.ok) {
+      sent++;
+      await done([r.id]);
+    } else if (res.quota) {
+      quota = true;
+      await fail(single.slice(i).map((x) => x.id), res.error, false, false);
+      break;
+    } else {
+      failed++;
+      await fail([r.id], res.error, true, res.final);
+    }
+    await sleep(550); // o Resend aceita poucos pedidos por segundo
+  }
+
+  if (quota) {
+    await fail(bulk.map((x) => x.id), "limite diário", false, false);
+  } else {
+    for (let i = 0; i < bulk.length; i += 100) {
+      const chunk = bulk.slice(i, i + 100);
+      const res = await resendPost("/emails/batch", chunk.map((r) => payload(toMail(r))));
+      if (res.ok) {
+        sent += chunk.length;
+        await done(chunk.map((x) => x.id));
+      } else if (res.quota) {
+        quota = true;
+        await fail(bulk.slice(i).map((x) => x.id), res.error, false, false);
+        break;
+      } else {
+        failed += chunk.length;
+        await fail(chunk.map((x) => x.id), res.error, true, false);
+      }
+      await sleep(550);
+    }
+  }
+
+  const { count } = await admin.from("email_outbox").select("id", { count: "exact", head: true }).eq("status", "pending");
+  return { sent, failed, waiting: count ?? 0, quota };
+}
+
+/** Fim da última actividade (para a validade dos emails de uma inscrição). */
+export function lastEnd(parts: Part[]): string | null {
+  if (!parts.length) return null;
+  const end = (p: Part) => {
+    if (p.recurrence === "weekly") {
+      const { y, m } = lisbonParts(p.starts_at);
+      return p.repeat_until ? +new Date(`${p.repeat_until}T23:59:59Z`) : Date.UTC(y, m, 0, 23, 59, 59);
+    }
+    return +new Date(p.ends_at ?? p.starts_at);
+  };
+  return new Date(Math.max(...parts.map(end))).toISOString();
 }

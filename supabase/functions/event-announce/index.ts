@@ -4,11 +4,12 @@
 //  - envia a quem tem acesso aos eventos, excepto inscritos, quem tem renovação automática
 //    nessa série e quem pediu para não receber avisos
 //  - cada evento é avisado uma só vez; resend: true volta a enviar de propósito
+//  - os emails vão para a fila (email_outbox) e saem já até ao tecto diário; o resto sai nos dias seguintes
 //
 // Teste (cabeçalho x-cron-secret): POST { event_id, test_to, variant?: "last_day" } envia só um exemplo a esse endereço.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, getAuthedUser, isAdmin, jsonResponse } from "../_shared/auth.ts";
-import { appUrl, buildAnnouncementEmail, loadAnnouncementData, sendMail, sendMailBatch } from "../_shared/event-mail.ts";
+import { appUrl, buildAnnouncementEmail, enqueueMails, flushOutbox, loadAnnouncementData, sendMail } from "../_shared/event-mail.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -46,6 +47,8 @@ Deno.serve(async (req) => {
 
   // Reserva o envio (evita enviar duas vezes se o botão for carregado de novo).
   if (body.resend) {
+    await admin.from("email_outbox").update({ status: "cancelled", last_error: "reenvio" })
+      .eq("event_id", eventId).eq("kind", "announcement").eq("status", "pending");
     await admin.from("event_announcements").upsert({ event_id: eventId, sent_at: new Date().toISOString(), sent_count: 0, sent_by: user.id }, { onConflict: "event_id" });
   } else {
     const { data: claimed } = await admin.from("event_announcements")
@@ -61,13 +64,24 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Não foi possível preparar o aviso." }, 500);
   }
 
-  const items = ((recipients ?? []) as { email: string; full_name: string | null; token: string }[]).map((r) => {
+  const expires = d.event.registration_deadline ?? ev.starts_at;
+  const items = ((recipients ?? []) as { user_id: string; email: string; full_name: string | null; token: string }[]).map((r) => {
     const unsubscribeUrl = `${url}/avisos/${r.token}`;
     const { subject, html } = buildAnnouncementEmail(d, r.full_name, url, unsubscribeUrl);
-    return { to: r.email, subject, html, unsubscribeUrl };
+    return {
+      to: r.email, subject, html, headers: { "List-Unsubscribe": `<${unsubscribeUrl}>` },
+      kind: "announcement", priority: 3 as const, user_id: r.user_id, event_id: eventId, expires_at: expires,
+    };
   });
-  const sent = items.length ? await sendMailBatch(items) : 0;
-
-  await admin.from("event_announcements").update({ sent_count: sent, sent_at: new Date().toISOString() }).eq("event_id", eventId);
-  return jsonResponse({ ok: true, sent, total: items.length });
+  if (!(await enqueueMails(admin, items))) {
+    if (!body.resend) await admin.from("event_announcements").delete().eq("event_id", eventId);
+    return jsonResponse({ error: "Não foi possível preparar o aviso." }, 500);
+  }
+  await admin.from("event_announcements").update({ sent_at: new Date().toISOString() }).eq("event_id", eventId);
+  // Envia já o que couber no dia (o contador do aviso é actualizado a cada envio).
+  const flushed = items.length ? await flushOutbox(admin) : null;
+  const { count: waiting } = await admin.from("email_outbox").select("id", { count: "exact", head: true })
+    .eq("event_id", eventId).eq("kind", "announcement").in("status", ["pending", "sending"]);
+  const { data: a } = await admin.from("event_announcements").select("sent_count").eq("event_id", eventId).maybeSingle();
+  return jsonResponse({ ok: true, sent: a?.sent_count ?? 0, waiting: waiting ?? 0, total: items.length, quota: flushed?.quota ?? false });
 });

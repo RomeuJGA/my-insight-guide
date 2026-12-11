@@ -5,7 +5,7 @@
 //  - reject:  recusa um pedido (sem email)
 //  - revoke:  retira o acesso (sem email)
 import { corsHeaders, getAuthedUser, isAdmin, jsonResponse } from "../_shared/auth.ts";
-import { appUrl, buildAccessApprovedEmail, sendMail } from "../_shared/event-mail.ts";
+import { appUrl, buildAccessApprovedEmail, deliverMail } from "../_shared/event-mail.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -47,7 +47,10 @@ Deno.serve(async (req) => {
   let emailSent = false;
   if (action === "approve" && current?.status !== "approved" && target.user.email) {
     const { subject, html } = buildAccessApprovedEmail(name, appUrl());
-    emailSent = await sendMail(target.user.email, subject, html);
+    emailSent = await deliverMail(admin, { to: target.user.email, subject, html }, {
+      kind: "access_approved", priority: 2, user_id: userId,
+      expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+    }) !== "failed";
   }
   return jsonResponse({ ok: true, status, email_sent: emailSent });
 });

@@ -3,7 +3,7 @@
 // evento do mês da série e envia o email com os botões Confirmar / Cancelar.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, getAuthedUser, isAdmin, jsonResponse } from "../_shared/auth.ts";
-import { appUrl, buildEmail, loadRegistrationContext, sendMail } from "../_shared/event-mail.ts";
+import { appUrl, buildEmail, loadRegistrationContext, deliverMail, lastEnd } from "../_shared/event-mail.ts";
 
 type Row = { outcome: string; subscription_id: string; event_id: string; registration_id: string | null };
 
@@ -47,7 +47,10 @@ Deno.serve(async (req) => {
       const ctx = await loadRegistrationContext(admin, r.registration_id);
       if (ctx && tok) {
         const { subject, html } = buildEmail("renewed", ctx, appUrl(), tok.token);
-        sent = await sendMail(ctx.reg.email, subject, html);
+        sent = await deliverMail(admin, { to: ctx.reg.email, subject, html }, {
+          kind: "renewed", priority: 1, user_id: sub.user_id, event_id: r.event_id, registration_id: r.registration_id,
+          subscription_id: r.subscription_id, expires_at: lastEnd(ctx.parts),
+        }) === "sent";
       }
     } else {
       // Sem vagas ou opção indisponível: avisa a pessoa com os dados do evento novo.
@@ -63,7 +66,9 @@ Deno.serve(async (req) => {
         };
         const kind = r.outcome === "no_seats" ? "renewal_no_seats" : "renewal_option_unavailable";
         const { subject, html } = buildEmail(kind, ctx, appUrl());
-        sent = await sendMail(sub.email, subject, html);
+        sent = await deliverMail(admin, { to: sub.email, subject, html }, {
+          kind, priority: 1, user_id: sub.user_id, event_id: event.id, subscription_id: r.subscription_id,
+        }) === "sent";
       }
     }
     if (sent) {

@@ -3,13 +3,16 @@
 // POST { type: "registration" | "option_changed" | "payment_confirmed", registration_id }
 //  - registration / option_changed: a própria pessoa (ou um administrador)
 //  - payment_confirmed: só administradores
-//  - registration é enviado uma única vez (confirmation_sent_at)
+//  - registration é enviado uma única vez (confirmation_sent_at); um administrador pode reenviar com resend: true
+//  - se o Resend recusar (ex.: limite diário), o email fica na fila e sai mais tarde (resposta queued: true)
 //
 // Teste (só com o segredo CRON_SECRET no cabeçalho x-cron-secret):
 // POST { type: "test", to, kinds: [...] } envia exemplos com os dados do evento publicado mais recente.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, getAuthedUser, isAdmin, jsonResponse } from "../_shared/auth.ts";
-import { appUrl, buildEmail, loadPrivateInfo, loadRegistrationContext, MailKind, RegistrationContext, sendMail } from "../_shared/event-mail.ts";
+import {
+  appUrl, buildEmail, deliverMail, lastEnd, loadPrivateInfo, loadRegistrationContext, MailKind, RegistrationContext, sendMail,
+} from "../_shared/event-mail.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -83,9 +86,13 @@ Deno.serve(async (req) => {
   if (type === "payment_confirmed" ? !userIsAdmin : ctx.reg.user_id !== user.id && !userIsAdmin) {
     return jsonResponse({ error: "Não autorizado." }, 403);
   }
-  if (type === "registration" && ctx.reg.confirmation_sent_at) {
+  const resend = body.resend === true && userIsAdmin;
+  if (type === "registration" && ctx.reg.confirmation_sent_at && !resend) {
     return jsonResponse({ ok: true, skipped: "já enviado" });
   }
+  // Não deixa o mesmo email duas vezes na fila.
+  await admin.from("email_outbox").update({ status: "cancelled", last_error: "substituído" })
+    .eq("registration_id", registrationId).eq("kind", type).eq("status", "pending");
 
   // Inscrição já na véspera (ou no dia): o email leva logo o local e o acesso, em vez do lembrete.
   let dueNow: string[] = [];
@@ -97,7 +104,11 @@ Deno.serve(async (req) => {
   }
 
   const { subject, html } = buildEmail(type as MailKind, ctx, appUrl());
-  const sent = await sendMail(ctx.reg.email, subject, html);
+  const result = await deliverMail(admin, { to: ctx.reg.email, subject, html }, {
+    kind: type, priority: 1, user_id: ctx.reg.user_id, event_id: ctx.event.id, registration_id: registrationId,
+    expires_at: lastEnd(ctx.parts),
+  });
+  const sent = result === "sent";
   if (sent && type === "registration") {
     await admin.from("event_registrations").update({ confirmation_sent_at: new Date().toISOString() }).eq("id", registrationId);
     if (dueNow.length) {
@@ -107,5 +118,5 @@ Deno.serve(async (req) => {
       );
     }
   }
-  return jsonResponse({ ok: sent });
+  return jsonResponse({ ok: result !== "failed", queued: result === "queued" });
 });

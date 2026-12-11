@@ -113,8 +113,9 @@ const AdminAddRegistration = ({ event, options, registeredEmails, onClose, onAdd
     }
     let mailNote = "";
     if (sendMail) {
-      mailNote = (await sendEventEmail("registration", id as unknown as string))
-        ? " Enviámos o email de confirmação."
+      const r = await sendEventEmail("registration", id as unknown as string);
+      mailNote = r === "sent" ? " Enviámos o email de confirmação."
+        : r === "queued" ? " O email de confirmação ficou em espera (limite diário) e sai mais tarde."
         : " O email de confirmação não foi enviado.";
     }
     setSaving(false);

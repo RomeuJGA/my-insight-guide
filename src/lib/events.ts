@@ -78,14 +78,19 @@ export type Subscription = {
 };
 
 /** Envia um email de inscrição pelo servidor. Não bloqueia a interface se falhar. */
-export async function sendEventEmail(type: "registration" | "option_changed" | "payment_confirmed", registrationId: string) {
+/** Envia um email de inscrição. "queued": o Resend recusou (ex.: limite diário) e sai mais tarde.
+ *  resend: só administradores, volta a enviar a confirmação. */
+export async function sendEventEmail(
+  type: "registration" | "option_changed" | "payment_confirmed", registrationId: string, resend = false,
+): Promise<"sent" | "queued" | "failed"> {
   try {
     const { data, error } = await supabase.functions.invoke("event-email", {
-      body: { type, registration_id: registrationId },
+      body: { type, registration_id: registrationId, ...(resend ? { resend: true } : {}) },
     });
-    return !error && !!data?.ok;
+    if (error || !data?.ok) return "failed";
+    return data.queued ? "queued" : "sent";
   } catch {
-    return false;
+    return "failed";
   }
 }
 

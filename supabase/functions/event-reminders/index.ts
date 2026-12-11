@@ -1,10 +1,12 @@
 // Lembrete na véspera (pg_cron de hora a hora, com o cabeçalho x-cron-secret).
 // Uma inscrição recebe um email com as actividades que começam no dia seguinte,
-// com o local e o link / informações de acesso. Cada actividade só é lembrada uma vez.
+// com o local e o link / informações de acesso. Cada actividade só é lembrada uma vez
+// (se o envio falhar, volta a tentar na hora seguinte, até a actividade começar).
+// Também: lembrete do último dia de inscrição e envio da fila de espera de emails (email_outbox).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, jsonResponse } from "../_shared/auth.ts";
 import {
-  appUrl, buildAnnouncementEmail, buildEmail, loadAnnouncementData, loadPrivateInfo, loadRegistrationContext, sendMail, sendMailBatch,
+  appUrl, buildAnnouncementEmail, buildEmail, enqueueMails, flushOutbox, loadAnnouncementData, loadPrivateInfo, loadRegistrationContext, sendMail,
 } from "../_shared/event-mail.ts";
 
 Deno.serve(async (req) => {
@@ -60,16 +62,25 @@ Deno.serve(async (req) => {
     const d = await loadAnnouncementData(admin, eventId);
     const { data: recipients } = await admin.rpc("deadline_reminder_recipients", { _event_id: eventId });
     if (!d) continue;
-    const items = ((recipients ?? []) as { email: string; full_name: string | null; token: string }[]).map((r) => {
+    const items = ((recipients ?? []) as { user_id: string; email: string; full_name: string | null; token: string }[]).map((r) => {
       const unsubscribeUrl = `${url}/avisos/${r.token}`;
       const { subject, html } = buildAnnouncementEmail(d, r.full_name, url, unsubscribeUrl, "last_day");
-      return { to: r.email, subject, html, unsubscribeUrl };
+      return {
+        to: r.email, subject, html, headers: { "List-Unsubscribe": `<${unsubscribeUrl}>` },
+        kind: "last_day", priority: 3 as const, user_id: r.user_id, event_id: eventId, expires_at: d.event.registration_deadline,
+      };
     });
-    const n = items.length ? await sendMailBatch(items) : 0;
-    await admin.from("event_deadline_reminders").update({ sent_count: n, sent_at: new Date().toISOString() }).eq("event_id", eventId);
+    const n = items.length;
+    if (!(await enqueueMails(admin, items))) {
+      await admin.from("event_deadline_reminders").delete().eq("event_id", eventId);
+      continue;
+    }
     lastDay[eventId] = n;
   }
 
-  console.log("event-reminders:", JSON.stringify({ sent, failed, lastDay }));
-  return jsonResponse({ ok: true, sent, failed, last_day: lastDay });
+  // ---------- Fila de espera (emails que falharam e avisos acima do tecto diário) ----------
+  const outbox = await flushOutbox(admin);
+
+  console.log("event-reminders:", JSON.stringify({ sent, failed, lastDay, outbox }));
+  return jsonResponse({ ok: true, sent, failed, last_day: lastDay, outbox });
 });
