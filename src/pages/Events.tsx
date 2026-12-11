@@ -386,7 +386,7 @@ const Events = () => {
                   </span>
                 )}
                 {o.description && <span className="block text-xs text-muted-foreground mt-0.5">{o.description}</span>}
-                {o.pay_on_day && <span className="block text-xs text-muted-foreground mt-0.5">Pode pagar no dia</span>}
+                {o.pay_on_day && <span className="block text-xs text-muted-foreground mt-0.5">Pode pagar antes ou no dia</span>}
                 {disabled && <span className="block text-xs text-destructive mt-0.5">{avail.reason}</span>}
                 {o.id === current && <span className="block text-xs text-primary mt-0.5">Opção actual</span>}
               </span>
@@ -665,7 +665,7 @@ const Events = () => {
                             {single && fmtPrice(single.price_eur) && (
                               <p className="text-sm mb-5">
                                 <strong>{fmtPrice(single.price_eur)}</strong>
-                                {single.pay_on_day && Number(single.price_eur) > 0 && <span className="text-muted-foreground"> · pode pagar no dia</span>}
+                                {single.pay_on_day && Number(single.price_eur) > 0 && <span className="text-muted-foreground"> · pode pagar antes ou no dia</span>}
                               </p>
                             )}
 
