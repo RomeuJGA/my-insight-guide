@@ -174,6 +174,8 @@ const Events = () => {
       // Só as inscrições da própria pessoa (um administrador pode ler todas, mas aqui só vê as suas).
       const { data: sess } = await supabase.auth.getSession();
       const uid = sess.session?.user.id ?? "";
+      // Inscrições feitas pelo administrador com o email desta conta passam a ser desta pessoa.
+      if (uid) await supabase.rpc("claim_my_registrations" as never);
       const [d, regRes, infoRes, subRes, accRes] = await Promise.all([
         loadEventsData(),
         supabase.from("event_registrations" as never).select("*").eq("user_id", uid).order("created_at", { ascending: false }),
@@ -700,8 +702,8 @@ const Events = () => {
                           {!past && ev.status === "published" && deadline && (
                             <p className="mt-3 text-xs text-muted-foreground">
                               {changeable
-                                ? `Pode mudar de opção ou cancelar até ${fmtShort(deadline.toISOString())} (24 horas antes da primeira sessão).`
-                                : "Já não é possível mudar de opção nem cancelar: faltam menos de 24 horas para a primeira sessão."}
+                                ? `Pode mudar de opção ou cancelar até ${fmtShort(deadline.toISOString())} (3 dias antes da primeira sessão).`
+                                : "Já não é possível mudar de opção nem cancelar: faltam menos de 3 dias para a primeira sessão. Se precisar, fale connosco."}
                             </p>
                           )}
                           {needsProof && !past && (

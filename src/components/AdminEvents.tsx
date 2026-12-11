@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import AdminAddRegistration from "@/components/AdminAddRegistration";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -210,6 +211,7 @@ const AdminEvents = () => {
   const [filter, setFilter] = useState<PaymentStatus | "all">("all");
   const [partFilter, setPartFilter] = useState<string>("all");
   const [regSort, setRegSort] = useState<"oldest" | "newest" | "name">("oldest");
+  const [adding, setAdding] = useState(false); // janela "Adicionar inscrição"
 
   const [rejecting, setRejecting] = useState<Registration | null>(null);
   const [rejectReason, setRejectReason] = useState("");
@@ -703,9 +705,21 @@ const AdminEvents = () => {
               {renewers.size > 0 && ` · ${renewers.size} com renovação automática`}
             </p>
           </div>
-          <Button variant="outline" size="sm" className="rounded-full" onClick={exportCsv} disabled={visibleRegs.length === 0}>
-            <Download className="w-4 h-4" /> Exportar CSV
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" className="rounded-full" onClick={() => setAdding(true)}>
+              <Plus className="w-4 h-4" /> Adicionar inscrição
+            </Button>
+            <Button variant="outline" size="sm" className="rounded-full" onClick={exportCsv} disabled={visibleRegs.length === 0}>
+              <Download className="w-4 h-4" /> Exportar CSV
+            </Button>
+          </div>
+          <AdminAddRegistration
+            event={adding ? selected : null}
+            options={evOptions}
+            registeredEmails={new Set(regs.map((r) => r.email.toLowerCase()))}
+            onClose={() => setAdding(false)}
+            onAdded={() => openRegs(selected)}
+          />
         </div>
 
         {evParts.length > 1 && (
@@ -772,19 +786,25 @@ const AdminEvents = () => {
                         {" · "}
                         <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="hover:text-foreground">{r.phone}</a>
                       </p>
-                      {(r.source === "renewal" || renewers.has(r.user_id) || prereq[r.user_id]) && (
+                      {(r.source === "renewal" || r.source === "admin" || !r.user_id || renewers.has(r.user_id ?? "") || prereq[r.user_id ?? ""]) && (
                         <p className="flex flex-wrap gap-1 mt-1">
+                          {r.source === "admin" && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Inscrito pelo administrador</span>
+                          )}
+                          {!r.user_id && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">Sem conta no site</span>
+                          )}
                           {r.source === "renewal" && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
                               {r.renewal_status === "confirmed" ? "Renovada · confirmada" : "Renovada · a aguardar confirmação"}
                             </span>
                           )}
-                          {renewers.has(r.user_id) && (
+                          {renewers.has(r.user_id ?? "") && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/10 text-primary">Renova todos os meses</span>
                           )}
-                          {prereq[r.user_id] && (
+                          {prereq[r.user_id ?? ""] && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
-                              Inscrito em «{prereq[r.user_id].title}» · {PAYMENT_LABELS[prereq[r.user_id].status]}
+                              Inscrito em «{prereq[r.user_id ?? ""].title}» · {PAYMENT_LABELS[prereq[r.user_id ?? ""].status]}
                             </span>
                           )}
                         </p>

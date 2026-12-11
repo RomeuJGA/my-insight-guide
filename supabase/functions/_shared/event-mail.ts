@@ -91,7 +91,7 @@ export function firstStart(parts: Part[]): Date | null {
 
 export const changeDeadline = (parts: Part[]) => {
   const f = firstStart(parts);
-  return f ? new Date(f.getTime() - 24 * 3600 * 1000) : null;
+  return f ? new Date(f.getTime() - 3 * 24 * 3600 * 1000) : null; // 3 dias (regra repetida na base de dados)
 };
 
 export const fmtDeadline = (d: Date) => fmt(d, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
@@ -192,7 +192,7 @@ function deadlineNote(ctx: RegistrationContext) {
   const dl = changeDeadline(ctx.parts);
   if (!dl) return "";
   return `<p style="margin:20px 0 0;font-family:Arial,sans-serif;font-size:13px;color:#888;line-height:1.6;">
-    Pode mudar de opção ou cancelar até ${esc(fmtDeadline(dl))} (24 horas antes da primeira sessão).
+    Pode mudar de opção ou cancelar até ${esc(fmtDeadline(dl))} (3 dias antes da primeira sessão). Depois disso, se precisar de alterar alguma coisa, fale connosco.
     Na véspera enviamos-lhe um lembrete com o local e, nas sessões online, o link de acesso
     (que também aparece na sua área privada a partir do dia anterior).
   </p>`;

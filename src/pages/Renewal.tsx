@@ -181,7 +181,7 @@ const Renewal = () => {
                 )
               ) : !summary.can_cancel ? (
                 <p className="text-sm text-muted-foreground">
-                  Já não é possível cancelar: faltam menos de 24 horas para a primeira sessão.
+                  Já não é possível cancelar: faltam menos de 3 dias para a primeira sessão. Se precisar, fale connosco.
                 </p>
               ) : (
                 <div className="space-y-3">

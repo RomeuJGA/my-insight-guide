@@ -73,3 +73,11 @@ DROP TABLE IF EXISTS public.events;
 --   DROP FUNCTION IF EXISTS public.deadline_reminder_at(TIMESTAMPTZ);
 --   DROP TABLE IF EXISTS public.event_deadline_reminders;
 --   (e retirar o passo "Último dia de inscrição" de supabase/functions/event-reminders)
+
+-- 20261211110000_event_change_limit_and_manual_registration:
+--   change_registration_option / cancel_registration: repor INTERVAL '24 hours' (ver 20261210150000 e 20261210110000)
+--   DROP FUNCTION IF EXISTS public.claim_my_registrations();
+--   DROP FUNCTION IF EXISTS public.admin_add_registration(UUID, UUID, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN);
+--   DROP INDEX IF EXISTS event_registrations_event_email_noaccount_key;
+--   (só depois de apagar/associar inscrições sem conta) ALTER TABLE public.event_registrations ALTER COLUMN user_id SET NOT NULL;
+--   repor event_registrations_source_check com ('direct','renewal')

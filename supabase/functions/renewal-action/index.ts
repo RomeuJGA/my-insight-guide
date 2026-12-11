@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
 
   if (action === "cancel") {
     if (!canCancel) {
-      return jsonResponse({ error: "Já não é possível cancelar: faltam menos de 24 horas para a primeira sessão." }, 400);
+      return jsonResponse({ error: "Já não é possível cancelar: faltam menos de 3 dias para a primeira sessão. Se precisar, fale connosco." }, 400);
     }
     const { data: sub } = await admin.from("event_subscriptions").select("id")
       .eq("user_id", ctx.reg.user_id).eq("series_id", ctx.event.series_id).maybeSingle();

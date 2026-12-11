@@ -51,7 +51,8 @@ export type Registration = {
   id: string;
   event_id: string;
   option_id: string;
-  user_id: string;
+  /** Vazio quando o administrador inscreveu alguém sem conta no site. */
+  user_id: string | null;
   full_name: string;
   email: string;
   phone: string;
@@ -60,7 +61,7 @@ export type Registration = {
   proof_path: string | null;
   proof_uploaded_at: string | null;
   rejection_reason: string | null;
-  source: "direct" | "renewal";
+  source: "direct" | "renewal" | "admin";
   renewal_status: "pending" | "confirmed" | null;
   confirmation_sent_at: string | null;
   created_at: string;
@@ -268,12 +269,14 @@ export function optionFirstStart(option: EventOption, partsById: Record<string, 
   return times.length ? new Date(Math.min(...times)) : null;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** Até quantos dias antes da primeira sessão o cliente pode mudar de opção ou cancelar (regra repetida no servidor). */
+export const CHANGE_LIMIT_DAYS = 3;
+const CHANGE_LIMIT_MS = CHANGE_LIMIT_DAYS * 24 * 60 * 60 * 1000;
 
-/** Cancelar ou mudar de opção: até 24 h antes da primeira sessão (regra repetida no servidor). */
+/** Cancelar ou mudar de opção: até 3 dias antes da primeira sessão. Depois, só o administrador. */
 export function changeDeadline(option: EventOption, partsById: Record<string, EventPart>): Date | null {
   const first = optionFirstStart(option, partsById);
-  return first ? new Date(first.getTime() - DAY_MS) : null;
+  return first ? new Date(first.getTime() - CHANGE_LIMIT_MS) : null;
 }
 
 export function canChange(option: EventOption, partsById: Record<string, EventPart>): boolean {
