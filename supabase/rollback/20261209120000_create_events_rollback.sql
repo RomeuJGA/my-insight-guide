@@ -66,3 +66,10 @@ DROP TABLE IF EXISTS public.events;
 --   DROP TABLE IF EXISTS public.event_mail_prefs;
 --   DROP TABLE IF EXISTS public.event_announcements;
 --   Edge Functions: event-announce, event-mail-prefs
+
+-- 20261211100000_event_deadline_reminders (lembrete do último dia):
+--   DROP FUNCTION IF EXISTS public.deadline_reminder_recipients(UUID);
+--   DROP FUNCTION IF EXISTS public.due_deadline_reminder_events();
+--   DROP FUNCTION IF EXISTS public.deadline_reminder_at(TIMESTAMPTZ);
+--   DROP TABLE IF EXISTS public.event_deadline_reminders;
+--   (e retirar o passo "Último dia de inscrição" de supabase/functions/event-reminders)

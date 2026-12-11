@@ -318,8 +318,19 @@ export async function loadAnnouncementData(admin: SupabaseClient, eventId: strin
   return { event, parts: (parts ?? []) as Part[], options: options ?? [] };
 }
 
-/** Email "novo evento disponível" para uma pessoa. */
-export function buildAnnouncementEmail(d: AnnouncementData, name: string | null, appUrl: string, unsubscribeUrl: string) {
+/** "hoje", "amanhã" ou "a 1 de janeiro" (hora de Lisboa). */
+function dayWord(iso: string) {
+  const key = (d: Date) => fmt(d, { year: "numeric", month: "2-digit", day: "2-digit" });
+  const d = new Date(iso);
+  if (key(d) === key(new Date())) return "hoje";
+  if (key(d) === key(new Date(Date.now() + 86400000))) return "amanhã";
+  return `a ${fmt(d, { day: "numeric", month: "long" })}`;
+}
+
+/** Email "novo evento disponível" (ou "último dia para se inscrever") para uma pessoa. */
+export function buildAnnouncementEmail(
+  d: AnnouncementData, name: string | null, appUrl: string, unsubscribeUrl: string, variant: "new" | "last_day" = "new",
+) {
   const first = (name ?? "").trim().split(/\s+/)[0];
   const desc = (d.event.description ?? "").trim();
   const short = desc.length > 420 ? `${desc.slice(0, 420).replace(/\s+\S*$/, "")}...` : desc;
@@ -360,12 +371,19 @@ export function buildAnnouncementEmail(d: AnnouncementData, name: string | null,
     ? `<p style="margin:0 0 22px;font-family:Arial,sans-serif;font-size:14px;color:#444;line-height:1.7;">${nl2br(short)}</p>`
     : "";
 
-  const subject = `Novo evento: ${d.event.title}`;
+  const lastDay = variant === "last_day";
+  const dl = d.event.registration_deadline;
+  const when = dl
+    ? `${dayWord(dl)}, às ${time(dl)}`
+    : "";
+  const subject = lastDay ? `Último dia para se inscrever: ${d.event.title}` : `Novo evento: ${d.event.title}`;
   const html = layout(
     appUrl,
-    "Novo evento disponível",
-    `${first ? `Olá ${esc(first)}, já` : "Já"} pode inscrever-se em «${esc(d.event.title)}».`,
-    image + about + box + `<p style="margin:0;">${button(`${appUrl}/eventos`, "Ver e inscrever-me")}</p>`,
+    lastDay ? "Ainda vai a tempo" : "Novo evento disponível",
+    lastDay
+      ? `${first ? `Olá ${esc(first)}, as` : "As"} inscrições em «${esc(d.event.title)}» terminam ${esc(when)}. Reparámos que ainda não está inscrito. Se tiver interesse em participar, ainda vai a tempo.`
+      : `${first ? `Olá ${esc(first)}, já` : "Já"} pode inscrever-se em «${esc(d.event.title)}».`,
+    (lastDay ? "" : image + about) + box + `<p style="margin:0;">${button(`${appUrl}/eventos`, lastDay ? "Inscrever-me" : "Ver e inscrever-me")}</p>`,
     "Recebeu este email porque tem acesso aos eventos em",
     `<br><a href="${esc(unsubscribeUrl)}" style="color:#999;">Não quero receber avisos de novos eventos</a>`,
   );

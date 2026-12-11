@@ -3,7 +3,9 @@
 // com o local e o link / informações de acesso. Cada actividade só é lembrada uma vez.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, jsonResponse } from "../_shared/auth.ts";
-import { appUrl, buildEmail, loadPrivateInfo, loadRegistrationContext, sendMail } from "../_shared/event-mail.ts";
+import {
+  appUrl, buildAnnouncementEmail, buildEmail, loadAnnouncementData, loadPrivateInfo, loadRegistrationContext, sendMail, sendMailBatch,
+} from "../_shared/event-mail.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -44,6 +46,30 @@ Deno.serve(async (req) => {
     }
   }
 
-  console.log("event-reminders:", JSON.stringify({ sent, failed }));
-  return jsonResponse({ ok: true, sent, failed });
+  // ---------- Último dia de inscrição ----------
+  // Quem se inscreveu em eventos dos 3 meses anteriores e ainda não está inscrito recebe um lembrete.
+  const lastDay: Record<string, number> = {};
+  const { data: due } = await admin.rpc("due_deadline_reminder_events");
+  const url = appUrl();
+  for (const row of (due ?? []) as (string | Record<string, string>)[]) {
+    const eventId = typeof row === "string" ? row : Object.values(row)[0];
+    // Reserva o envio antes de enviar (evita repetir se a tarefa correr duas vezes).
+    const { data: claimed } = await admin.from("event_deadline_reminders")
+      .upsert({ event_id: eventId }, { onConflict: "event_id", ignoreDuplicates: true }).select("event_id");
+    if (!claimed?.length) continue;
+    const d = await loadAnnouncementData(admin, eventId);
+    const { data: recipients } = await admin.rpc("deadline_reminder_recipients", { _event_id: eventId });
+    if (!d) continue;
+    const items = ((recipients ?? []) as { email: string; full_name: string | null; token: string }[]).map((r) => {
+      const unsubscribeUrl = `${url}/avisos/${r.token}`;
+      const { subject, html } = buildAnnouncementEmail(d, r.full_name, url, unsubscribeUrl, "last_day");
+      return { to: r.email, subject, html, unsubscribeUrl };
+    });
+    const n = items.length ? await sendMailBatch(items) : 0;
+    await admin.from("event_deadline_reminders").update({ sent_count: n, sent_at: new Date().toISOString() }).eq("event_id", eventId);
+    lastDay[eventId] = n;
+  }
+
+  console.log("event-reminders:", JSON.stringify({ sent, failed, lastDay }));
+  return jsonResponse({ ok: true, sent, failed, last_day: lastDay });
 });

@@ -134,6 +134,7 @@ const AdminEvents = () => {
   const [notify, setNotify] = useState(true);
   const [announced, setAnnounced] = useState<Record<string, { sent_at: string; sent_count: number }>>({});
   const [announcing, setAnnouncing] = useState<string | null>(null);
+  const [lastDaySent, setLastDaySent] = useState<Record<string, { sent_at: string; sent_count: number }>>({});
   const [pendingDraft, setPendingDraft] = useState<Draft | null>(() => readDraft());
 
   // Guarda o formulário a cada alteração enquanto o editor está aberto.
@@ -195,11 +196,14 @@ const AdminEvents = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [d, r, a] = await Promise.all([
+      const [d, r, a, ld] = await Promise.all([
         loadEventsData(),
         supabase.from("event_registrations" as never).select("event_id, option_id"),
         supabase.from("event_announcements" as never).select("event_id, sent_at, sent_count"),
+        supabase.from("event_deadline_reminders" as never).select("event_id, sent_at, sent_count"),
       ]);
+      setLastDaySent(Object.fromEntries(((ld.data ?? []) as unknown as { event_id: string; sent_at: string; sent_count: number }[])
+        .map((x) => [x.event_id, { sent_at: x.sent_at, sent_count: x.sent_count }])));
       if (r.error) throw r.error;
       setAnnounced(Object.fromEntries(((a.data ?? []) as unknown as { event_id: string; sent_at: string; sent_count: number }[])
         .map((x) => [x.event_id, { sent_at: x.sent_at, sent_count: x.sent_count }])));
@@ -960,6 +964,12 @@ const AdminEvents = () => {
                       <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
                         <Mail className="w-3 h-3" />
                         Aviso enviado a {announced[ev.id].sent_count} {announced[ev.id].sent_count === 1 ? "pessoa" : "pessoas"} · {fmtShort(announced[ev.id].sent_at)}
+                      </p>
+                    )}
+                    {lastDaySent[ev.id] && (
+                      <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
+                        <Mail className="w-3 h-3" />
+                        Lembrete do último dia enviado a {lastDaySent[ev.id].sent_count} {lastDaySent[ev.id].sent_count === 1 ? "pessoa" : "pessoas"} · {fmtShort(lastDaySent[ev.id].sent_at)}
                       </p>
                     )}
                   </div>

@@ -5,7 +5,7 @@
 //    nessa série e quem pediu para não receber avisos
 //  - cada evento é avisado uma só vez; resend: true volta a enviar de propósito
 //
-// Teste (cabeçalho x-cron-secret): POST { event_id, test_to } envia só um exemplo a esse endereço.
+// Teste (cabeçalho x-cron-secret): POST { event_id, test_to, variant?: "last_day" } envia só um exemplo a esse endereço.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { corsHeaders, getAuthedUser, isAdmin, jsonResponse } from "../_shared/auth.ts";
 import { appUrl, buildAnnouncementEmail, loadAnnouncementData, sendMail, sendMailBatch } from "../_shared/event-mail.ts";
@@ -28,7 +28,8 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
     const d = await loadAnnouncementData(admin, eventId);
     if (!d) return jsonResponse({ error: "Evento não encontrado." }, 404);
-    const { subject, html } = buildAnnouncementEmail(d, "Romeu", url, `${url}/avisos/exemplo-de-teste`);
+    const variant = body.variant === "last_day" ? "last_day" : "new";
+    const { subject, html } = buildAnnouncementEmail(d, "Romeu", url, `${url}/avisos/exemplo-de-teste`, variant);
     return jsonResponse({ ok: await sendMail(String(body.test_to), `[TESTE] ${subject}`, html) });
   }
 
