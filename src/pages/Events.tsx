@@ -109,6 +109,7 @@ const Events = () => {
   const [data, setData] = useState<EventsData>(EMPTY);
   const [regs, setRegs] = useState<Registration[]>([]);
   const [privateInfo, setPrivateInfo] = useState<Record<string, string>>({});
+  const [accessName, setAccessName] = useState(""); // nome dado no pedido de acesso
   const [loading, setLoading] = useState(true);
 
   const [registering, setRegistering] = useState<EventItem | null>(null);
@@ -134,12 +135,14 @@ const Events = () => {
       // Só as inscrições da própria pessoa (um administrador pode ler todas, mas aqui só vê as suas).
       const { data: sess } = await supabase.auth.getSession();
       const uid = sess.session?.user.id ?? "";
-      const [d, regRes, infoRes, subRes] = await Promise.all([
+      const [d, regRes, infoRes, subRes, accRes] = await Promise.all([
         loadEventsData(),
         supabase.from("event_registrations" as never).select("*").eq("user_id", uid).order("created_at", { ascending: false }),
         supabase.from("event_part_private" as never).select("part_id, info"),
         supabase.from("event_subscriptions" as never).select("*").eq("user_id", uid),
+        supabase.from("event_access" as never).select("full_name").eq("user_id", uid).maybeSingle(),
       ]);
+      setAccessName(((accRes.data ?? null) as { full_name: string | null } | null)?.full_name?.trim() ?? "");
       if (regRes.error) throw regRes.error;
       // O rascunho em pré-visualização é mostrado como se estivesse publicado.
       const draft = previewId ? d.events.find((e) => e.id === previewId && e.status === "draft") : undefined;
@@ -213,7 +216,10 @@ const Events = () => {
     const last = regs[0];
     const firstAvailable = activeOptionsOf(ev.id).find((o) => optionAvailable(ev, o, partsById, seats).ok);
     // Dados da conta: o email é sempre o da conta; nome e telemóvel vêm preenchidos se já existirem.
-    const full_name = profile?.full_name?.trim() || last?.full_name || "";
+    // Nome: perfil, depois o do registo no site, depois o do pedido de acesso.
+    const meta = (user?.user_metadata ?? {}) as Record<string, string | undefined>;
+    const full_name = profile?.full_name?.trim() || meta.full_name?.trim() || meta.name?.trim() || accessName
+      || last?.full_name || "";
     const phone = profile?.phone?.trim() || last?.phone || "";
     setForm({
       option_id: firstAvailable?.id ?? "",
