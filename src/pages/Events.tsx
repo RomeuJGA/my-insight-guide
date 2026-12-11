@@ -24,6 +24,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { rememberReturnTo } from "@/lib/returnTo";
 import {
   type EventItem, type EventPart, type Registration, type EventsData, type Subscription,
   PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
@@ -129,6 +130,7 @@ const Events = () => {
   // Pré-visualização de um rascunho (só o administrador consegue ler rascunhos).
   const [searchParams] = useSearchParams();
   const previewId = searchParams.get("previsualizar");
+  const focusId = searchParams.get("evento"); // link partilhado de um evento
   const [previewTitle, setPreviewTitle] = useState<string | null>(null);
   const { access, loading: accessLoading, refresh: refreshAccess } = useEventAccess();
   const { user, loading: authLoading } = useAuth();
@@ -159,6 +161,7 @@ const Events = () => {
   const [monthFilter, setMonthFilter] = useState("all");
   const [showPastRegs, setShowPastRegs] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [highlight, setHighlight] = useState<string | null>(null);
   const toggleExpanded = (id: string) => setExpanded((cur) => {
     const next = new Set(cur);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -205,6 +208,8 @@ const Events = () => {
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
+      // Guarda o link (ex.: de um evento partilhado) para voltar depois de entrar.
+      rememberReturnTo(window.location.pathname + window.location.search);
       navigate("/auth");
       return;
     }
@@ -257,6 +262,18 @@ const Events = () => {
     () => (compact && monthFilter !== "all" ? upcoming.filter((e) => monthKey(firstSession(e.id)) === monthFilter) : upcoming),
     [compact, monthFilter, upcoming, firstSession],
   );
+
+  // Link partilhado (?evento=...): abre o evento, mostra todos os meses e leva a pessoa até ele.
+  const focusDone = useRef(false);
+  useEffect(() => {
+    if (!focusId || focusDone.current || loading || !upcoming.some((e) => e.id === focusId)) return;
+    focusDone.current = true;
+    setMonthFilter("all");
+    setExpanded((cur) => new Set(cur).add(focusId));
+    setHighlight(focusId);
+    setTimeout(() => document.getElementById(`evento-${focusId}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
+    setTimeout(() => setHighlight(null), 4000);
+  }, [focusId, loading, upcoming]);
 
   const myRegs = useMemo(
     () => regs
@@ -772,7 +789,7 @@ const Events = () => {
                       const sessions = evParts.flatMap((p) => partSessions(p));
                       if (!isOpen) {
                         return (
-                          <article key={ev.id} className="rounded-2xl border border-border bg-card overflow-hidden">
+                          <article key={ev.id} id={`evento-${ev.id}`} className="rounded-2xl border border-border bg-card overflow-hidden scroll-mt-24">
                             <button
                               type="button"
                               onClick={() => toggleExpanded(ev.id)}
@@ -805,7 +822,8 @@ const Events = () => {
                         );
                       }
                       return (
-                        <article key={ev.id} className="rounded-2xl border border-border bg-card overflow-hidden">
+                        <article key={ev.id} id={`evento-${ev.id}`}
+                          className={`rounded-2xl border bg-card overflow-hidden scroll-mt-24 transition-shadow duration-700 ${highlight === ev.id ? "border-primary ring-2 ring-primary/40" : "border-border"}`}>
                           {ev.image_url && (
                             <img src={ev.image_url} alt="" className="w-full h-48 md:h-64 object-cover" loading="lazy" />
                           )}

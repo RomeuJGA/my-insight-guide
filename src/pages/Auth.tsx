@@ -3,6 +3,7 @@ import { useNavigate, useLocation, Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/lib/errors";
+import { takeReturnTo } from "@/lib/returnTo";
 import { Sparkles, MailCheck, RefreshCw, LogOut, KeyRound, Loader2, Zap } from "lucide-react";
 import Footer from "@/components/Footer";
 import PasswordField from "@/components/PasswordField";
@@ -40,6 +41,12 @@ const Auth = () => {
   const [showResetSuggestion, setShowResetSuggestion] = useState(false);
 
   const redirectAfterAuth = (replace = true) => {
+    // Veio de um link partilhado (ex.: um evento): volta lá.
+    const back = takeReturnTo();
+    if (back) {
+      navigate(back, { replace });
+      return;
+    }
     if (pendingNumber !== null) {
       navigate("/", { replace, state: { pendingNumber } });
     } else {

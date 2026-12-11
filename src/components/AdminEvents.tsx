@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CalendarDays, Plus, Pencil, Users, Loader2, ArrowLeft, FileText, Check, X,
-  Download, Trash2, ImagePlus, Eye, EyeOff, Ban, Copy, Undo2, ChevronUp, ChevronDown, Layers, Mail,
+  Download, Trash2, ImagePlus, Eye, EyeOff, Ban, Copy, Undo2, ChevronUp, ChevronDown, Layers, Mail, Link2, MessageCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -18,8 +18,28 @@ import {
   type PaymentStatus, type Recurrence, type EventsData,
   PAYMENT_LABELS, PAYMENT_CLASSES, loadEventsData, fmtShort, fmtPrice, errorText, openProof,
   localDate, localTime, toLocalInputSafe, describePartSchedule, endOfMonth, WEEKDAYS_PLURAL,
-  sendEventEmail, runRenewals, lisbonMonth, partSessions,
+  sendEventEmail, runRenewals, lisbonMonth, partSessions, deadlineLabel,
 } from "@/lib/events";
+
+/** Endereço público do site (no computador de desenvolvimento usa o site real, para os links partilhados funcionarem). */
+const SITE_URL = import.meta.env.PROD ? window.location.origin : "https://www.umavatar.pt";
+const eventLink = (id: string) => `${SITE_URL}/eventos?evento=${id}`;
+
+const copyEventLink = async (ev: { id: string }) => {
+  try {
+    await navigator.clipboard.writeText(eventLink(ev.id));
+    toast.success("Link copiado. Já o pode colar no WhatsApp ou noutro sítio.");
+  } catch {
+    window.prompt("Copie o link:", eventLink(ev.id));
+  }
+};
+
+const shareOnWhatsApp = (ev: { id: string; title: string; registration_deadline: string | null }) => {
+  const dl = deadlineLabel(ev);
+  const text = [ev.title, dl && !dl.closed ? `${dl.text}.` : null, `Veja os detalhes e inscreva-se aqui: ${eventLink(ev.id)}`]
+    .filter(Boolean).join("\n");
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+};
 
 const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
   draft: "Rascunho",
@@ -189,6 +209,7 @@ const AdminEvents = () => {
   const [busyReg, setBusyReg] = useState<string | null>(null);
   const [filter, setFilter] = useState<PaymentStatus | "all">("all");
   const [partFilter, setPartFilter] = useState<string>("all");
+  const [regSort, setRegSort] = useState<"oldest" | "newest" | "name">("oldest");
 
   const [rejecting, setRejecting] = useState<Registration | null>(null);
   const [rejectReason, setRejectReason] = useState("");
@@ -623,8 +644,11 @@ const AdminEvents = () => {
 
   const regHasPart = (r: Registration, partId: string) => optionById[r.option_id]?.part_ids.includes(partId);
 
-  const visibleRegs = regs.filter((r) =>
-    (filter === "all" || r.payment_status === filter) && (partFilter === "all" || regHasPart(r, partFilter)));
+  const visibleRegs = regs
+    .filter((r) => (filter === "all" || r.payment_status === filter) && (partFilter === "all" || regHasPart(r, partFilter)))
+    .sort((a, b) => regSort === "name"
+      ? a.full_name.localeCompare(b.full_name, "pt", { sensitivity: "base" })
+      : (+new Date(a.created_at) - +new Date(b.created_at)) * (regSort === "newest" ? -1 : 1));
 
   const exportCsv = () => {
     if (!selected) return;
@@ -703,7 +727,19 @@ const AdminEvents = () => {
           </div>
         )}
 
-        <div className="flex flex-wrap gap-1.5 mb-5">
+        <div className="flex flex-wrap items-center gap-1.5 mb-5">
+          <label className="order-last sm:ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+            Ordenar por
+            <select
+              value={regSort}
+              onChange={(e) => setRegSort(e.target.value as typeof regSort)}
+              className="rounded-full border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+            >
+              <option value="oldest">Data de inscrição (mais antigas)</option>
+              <option value="newest">Data de inscrição (mais recentes)</option>
+              <option value="name">Nome (A-Z)</option>
+            </select>
+          </label>
           {(["all", "proof_submitted", "unpaid", "paid", "proof_rejected"] as const).map((s) => (
             <button
               key={s}
@@ -1031,6 +1067,16 @@ const AdminEvents = () => {
                     <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => setStatus(ev, "published")}>
                       <Eye className="w-3.5 h-3.5" /> Publicar
                     </Button>
+                  )}
+                  {ev.status === "published" && !past && (
+                    <>
+                      <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => copyEventLink(ev)}>
+                        <Link2 className="w-3.5 h-3.5" /> Copiar link
+                      </Button>
+                      <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => shareOnWhatsApp(ev)}>
+                        <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                      </Button>
+                    </>
                   )}
                   {ev.status === "published" && (
                     <>

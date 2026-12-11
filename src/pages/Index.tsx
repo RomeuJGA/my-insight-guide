@@ -15,6 +15,9 @@ import FinalCta from "@/components/FinalCta";
 import Footer from "@/components/Footer";
 
 import { useTrackOnce } from "@/hooks/useAnalytics";
+import { useNavigate } from "react-router-dom";
+import { supabase } from "@/integrations/supabase/client";
+import { takeReturnTo } from "@/lib/returnTo";
 import { useABVariant } from "@/hooks/useABVariant";
 
 // Variant A loaded lazily — only served to ~50% of users
@@ -29,6 +32,17 @@ const FinalCtaA = lazy(() => import("@/components/_variantA/FinalCtaA"));
 const Index = () => {
   const variant = useABVariant();
   useTrackOnce("landing_view");
+  const navigate = useNavigate();
+
+  // Depois de confirmar o email ou entrar por link mágico (que abrem a página inicial),
+  // volta ao link partilhado que a pessoa tinha aberto (ex.: um evento).
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!session) return;
+      const back = takeReturnTo();
+      if (back) navigate(back, { replace: true });
+    });
+  }, [navigate]);
 
   useEffect(() => {
     if (variant) document.documentElement.dataset.abVariant = variant;
