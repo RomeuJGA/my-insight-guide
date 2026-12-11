@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft, CalendarDays, MapPin, Users, Upload, FileText, Loader2,
-  XCircle, Info, CheckCircle2, Clock, Lock, Repeat, ArrowRightLeft, Eye,
+  XCircle, Info, CheckCircle2, Clock, Lock, Repeat, ArrowRightLeft, Eye, ChevronDown,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -96,6 +96,34 @@ const PartLine = ({ part, seatsLeft, hideDate }: { part: EventPart; seatsLeft?: 
   </li>
 );
 
+const TZ = "Europe/Lisbon";
+const monthKey = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit" });
+const monthName = (d: Date) => {
+  const m = d.toLocaleDateString("pt-PT", { timeZone: TZ, month: "long" });
+  const y = d.toLocaleDateString("pt-PT", { timeZone: TZ, year: "numeric" });
+  const label = m.charAt(0).toUpperCase() + m.slice(1);
+  return y === new Date().toLocaleDateString("pt-PT", { timeZone: TZ, year: "numeric" }) ? label : `${label} ${y}`;
+};
+
+/** Datas resumidas de um evento: "sábado, 9 de janeiro" ou "6 a 27 de janeiro". */
+const dateRange = (sessions: Date[]) => {
+  if (!sessions.length) return "";
+  const sorted = [...sessions].sort((a, b) => +a - +b);
+  const a = sorted[0], b = sorted[sorted.length - 1];
+  const dayKey = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: TZ });
+  if (dayKey(a) === dayKey(b)) {
+    return a.toLocaleDateString("pt-PT", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" });
+  }
+  const dm = (d: Date) => d.toLocaleDateString("pt-PT", { timeZone: TZ, day: "numeric", month: "long" });
+  if (monthKey(a) === monthKey(b)) {
+    return `${a.toLocaleDateString("pt-PT", { timeZone: TZ, day: "numeric" })} a ${dm(b)}`;
+  }
+  return `${dm(a)} a ${dm(b)}`;
+};
+
+/** A partir de quantos eventos a lista fica compacta e com filtro por mês. */
+const COMPACT_FROM = 3;
+
 const Events = () => {
   const navigate = useNavigate();
   // Pré-visualização de um rascunho (só o administrador consegue ler rascunhos).
@@ -128,6 +156,13 @@ const Events = () => {
 
   const [cancelling, setCancelling] = useState<Registration | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [monthFilter, setMonthFilter] = useState("all");
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const toggleExpanded = (id: string) => setExpanded((cur) => {
+    const next = new Set(cur);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -201,6 +236,25 @@ const Events = () => {
       // Em pré-visualização, o rascunho aparece primeiro.
       .sort((a, b) => Number(previewTitle !== null && b.id === previewId) - Number(previewTitle !== null && a.id === previewId)),
     [events, eventLastSession, previewId, previewTitle],
+  );
+
+  // Lista compacta e filtro por mês quando há vários eventos.
+  const compact = upcoming.length > COMPACT_FROM;
+  const firstSession = useCallback((eventId: string) => {
+    const t = partsOf(eventId).flatMap((p) => partSessions(p).map((d) => +d));
+    return new Date(t.length ? Math.min(...t) : +new Date(eventById[eventId]?.starts_at ?? Date.now()));
+  }, [partsOf, eventById]);
+  const months = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const e of upcoming) {
+      const d = firstSession(e.id);
+      if (!seen.has(monthKey(d))) seen.set(monthKey(d), monthName(d));
+    }
+    return [...seen].sort(([a], [b]) => a.localeCompare(b)).map(([key, label]) => ({ key, label }));
+  }, [upcoming, firstSession]);
+  const shownEvents = useMemo(
+    () => (compact && monthFilter !== "all" ? upcoming.filter((e) => monthKey(firstSession(e.id)) === monthFilter) : upcoming),
+    [compact, monthFilter, upcoming, firstSession],
   );
 
   const myRegs = useMemo(
@@ -638,18 +692,78 @@ const Events = () => {
                   </div>
                 ) : (
                   <div className="space-y-5">
-                    {upcoming.map((ev) => {
+                    {compact && months.length > 1 && (
+                      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filtrar por mês">
+                        {[{ key: "all", label: "Todos" }, ...months].map((m) => (
+                          <button
+                            key={m.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={monthFilter === m.key}
+                            onClick={() => setMonthFilter(m.key)}
+                            className={`px-4 py-1.5 rounded-full text-sm border transition-smooth ${monthFilter === m.key ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:text-foreground"}`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {shownEvents.map((ev) => {
                       const mine = regByEvent[ev.id];
                       const evParts = partsOf(ev.id);
                       const evOptions = activeOptionsOf(ev.id);
                       const anyAvailable = evOptions.some((o) => optionAvailable(ev, o, partsById, seats).ok);
                       const single = evOptions.length === 1 ? evOptions[0] : null;
+                      const isOpen = !compact || expanded.has(ev.id) || isPreview(ev.id);
+                      const prices = evOptions.map((o) => o.price_eur).filter((v): v is number => v !== null).map(Number);
+                      const fromPrice = prices.length ? fmtPrice(Math.min(...prices)) : null;
+                      const sessions = evParts.flatMap((p) => partSessions(p));
+                      if (!isOpen) {
+                        return (
+                          <article key={ev.id} className="rounded-2xl border border-border bg-card overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpanded(ev.id)}
+                              aria-expanded={false}
+                              className="w-full flex items-center gap-4 p-3 md:p-4 text-left hover:bg-muted/40 transition-smooth"
+                            >
+                              {ev.image_url ? (
+                                <img src={ev.image_url} alt="" className="w-20 h-20 md:w-24 md:h-24 rounded-xl object-cover shrink-0" loading="lazy" />
+                              ) : (
+                                <div className="w-20 h-20 md:w-24 md:h-24 rounded-xl bg-muted flex items-center justify-center shrink-0">
+                                  <CalendarDays className="w-6 h-6 text-muted-foreground" />
+                                </div>
+                              )}
+                              <span className="min-w-0 flex-1">
+                                <span className="block font-serif text-lg md:text-xl leading-snug">{ev.title}</span>
+                                <span className="block text-sm text-muted-foreground first-letter:uppercase mt-0.5">{dateRange(sessions)}</span>
+                                <span className="block text-sm mt-0.5">
+                                  {mine ? (
+                                    <span className="inline-flex items-center gap-1 text-primary font-medium"><CheckCircle2 className="w-3.5 h-3.5" /> Inscrito</span>
+                                  ) : !anyAvailable ? (
+                                    <span className="text-muted-foreground">Inscrições fechadas</span>
+                                  ) : fromPrice ? (
+                                    <span className="text-muted-foreground">{prices.length > 1 && new Set(prices).size > 1 ? "desde " : ""}<strong className="text-foreground">{fromPrice}</strong></span>
+                                  ) : null}
+                                </span>
+                              </span>
+                              <ChevronDown className="w-5 h-5 text-muted-foreground shrink-0" />
+                            </button>
+                          </article>
+                        );
+                      }
                       return (
                         <article key={ev.id} className="rounded-2xl border border-border bg-card overflow-hidden">
                           {ev.image_url && (
                             <img src={ev.image_url} alt="" className="w-full h-48 md:h-64 object-cover" loading="lazy" />
                           )}
                           <div className="p-5 md:p-6">
+                            {compact && !isPreview(ev.id) && (
+                              <button type="button" onClick={() => toggleExpanded(ev.id)}
+                                className="float-right -mt-1 -mr-1 p-1 text-muted-foreground hover:text-foreground" aria-label="Fechar detalhes">
+                                <ChevronDown className="w-5 h-5 rotate-180" />
+                              </button>
+                            )}
                             <h3 className="font-serif text-2xl mb-3">{ev.title}</h3>
                             {ev.description && (
                               <p className="whitespace-pre-line text-foreground/90 mb-5">{ev.description}</p>
