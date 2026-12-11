@@ -978,6 +978,13 @@ const AdminEvents = () => {
                     <Copy className="w-3.5 h-3.5" /> Duplicar
                   </Button>
                   {ev.status === "draft" && (
+                    <Button size="sm" variant="outline" className="rounded-full h-8" asChild>
+                      <a href={`/eventos?previsualizar=${ev.id}`} target="_blank" rel="noopener noreferrer">
+                        <Eye className="w-3.5 h-3.5" /> Pré-visualizar
+                      </a>
+                    </Button>
+                  )}
+                  {ev.status === "draft" && (
                     <Button size="sm" variant="outline" className="rounded-full h-8" onClick={() => setStatus(ev, "published")}>
                       <Eye className="w-3.5 h-3.5" /> Publicar
                     </Button>

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft, CalendarDays, MapPin, Users, Upload, FileText, Loader2,
-  XCircle, Info, CheckCircle2, Clock, Lock, Repeat, ArrowRightLeft,
+  XCircle, Info, CheckCircle2, Clock, Lock, Repeat, ArrowRightLeft, Eye,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -98,6 +98,10 @@ const PartLine = ({ part, seatsLeft, hideDate }: { part: EventPart; seatsLeft?: 
 
 const Events = () => {
   const navigate = useNavigate();
+  // Pré-visualização de um rascunho (só o administrador consegue ler rascunhos).
+  const [searchParams] = useSearchParams();
+  const previewId = searchParams.get("previsualizar");
+  const [previewTitle, setPreviewTitle] = useState<string | null>(null);
   const { access, loading: accessLoading, refresh: refreshAccess } = useEventAccess();
   const { user, loading: authLoading } = useAuth();
   const { profile } = useProfile();
@@ -137,6 +141,14 @@ const Events = () => {
         supabase.from("event_subscriptions" as never).select("*").eq("user_id", uid),
       ]);
       if (regRes.error) throw regRes.error;
+      // O rascunho em pré-visualização é mostrado como se estivesse publicado.
+      const draft = previewId ? d.events.find((e) => e.id === previewId && e.status === "draft") : undefined;
+      if (draft) {
+        d.events = d.events.map((e) => (e.id === draft.id ? { ...e, status: "published" } : e));
+        setPreviewTitle(draft.title);
+      } else {
+        setPreviewTitle(null);
+      }
       setData(d);
       setRegs((regRes.data ?? []) as unknown as Registration[]);
       const map: Record<string, string> = {};
@@ -149,7 +161,7 @@ const Events = () => {
       toast.error("Não foi possível carregar os eventos.");
     }
     setLoading(false);
-  }, []);
+  }, [previewId]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -181,8 +193,11 @@ const Events = () => {
   }, [partsOf]);
 
   const upcoming = useMemo(
-    () => events.filter((e) => e.status === "published" && eventLastSession(e.id) > Date.now()),
-    [events, eventLastSession],
+    () => events
+      .filter((e) => e.status === "published" && eventLastSession(e.id) > Date.now())
+      // Em pré-visualização, o rascunho aparece primeiro.
+      .sort((a, b) => Number(previewTitle !== null && b.id === previewId) - Number(previewTitle !== null && a.id === previewId)),
+    [events, eventLastSession, previewId, previewTitle],
   );
 
   const myRegs = useMemo(
@@ -212,8 +227,11 @@ const Events = () => {
     setRegistering(ev);
   };
 
+  const isPreview = (eventId?: string) => previewTitle !== null && eventId === previewId;
+
   const submitRegistration = async () => {
     if (!registering) return;
+    if (isPreview(registering.id)) return toast.info("Pré-visualização: a inscrição não é feita.");
     if (!form.option_id) return toast.error("Escolha uma opção de inscrição.");
     if (form.full_name.trim().length < 2) { setEditDetails(true); return toast.error("Indique o seu nome completo."); }
     if (!isValidPhone(form.phone)) { setEditDetails(true); return toast.error("Indique um número de telemóvel válido."); }
@@ -385,6 +403,16 @@ const Events = () => {
             <ArrowLeft className="w-4 h-4" />
             Voltar
           </Link>
+
+          {previewTitle !== null && (
+            <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200 dark:border-amber-700 px-4 py-3 text-sm flex items-start gap-2">
+              <Eye className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>
+                <strong>Pré-visualização</strong> - «{previewTitle}» ainda não está publicado. Só o administrador o vê.
+                A inscrição está desactivada.
+              </span>
+            </div>
+          )}
 
           <header className="mb-10">
             <p className="text-sm font-medium text-primary uppercase tracking-wider mb-3">Área privada</p>
@@ -739,9 +767,9 @@ const Events = () => {
           )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setRegistering(null)} disabled={submitting}>Voltar</Button>
-            <Button onClick={submitRegistration} disabled={submitting} className="rounded-full">
+            <Button onClick={submitRegistration} disabled={submitting || isPreview(registering?.id)} className="rounded-full">
               {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-              Confirmar inscrição
+              {isPreview(registering?.id) ? "Confirmar inscrição (desactivado na pré-visualização)" : "Confirmar inscrição"}
             </Button>
           </DialogFooter>
         </DialogContent>
