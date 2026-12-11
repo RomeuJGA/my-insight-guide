@@ -157,6 +157,7 @@ const Events = () => {
   const [cancelling, setCancelling] = useState<Registration | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [monthFilter, setMonthFilter] = useState("all");
+  const [showPastRegs, setShowPastRegs] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggleExpanded = (id: string) => setExpanded((cur) => {
     const next = new Set(cur);
@@ -263,6 +264,17 @@ const Events = () => {
       .sort((a, b) => +new Date(eventById[a.event_id].starts_at) - +new Date(eventById[b.event_id].starts_at)),
     [regs, eventById, optionById],
   );
+
+  // Inscrições em eventos que ainda não terminaram / que já terminaram (pelo fim da última sessão).
+  const eventEnd = useCallback((eventId: string) => {
+    const ends = partsOf(eventId).flatMap((p) => {
+      const dur = p.ends_at ? Math.max(0, +new Date(p.ends_at) - +new Date(p.starts_at)) : 0;
+      return partSessions(p).map((d) => +d + dur);
+    });
+    return ends.length ? Math.max(...ends) : 0;
+  }, [partsOf]);
+  const currentRegs = useMemo(() => myRegs.filter((r) => eventEnd(r.event_id) >= Date.now()), [myRegs, eventEnd]);
+  const pastRegs = useMemo(() => myRegs.filter((r) => eventEnd(r.event_id) < Date.now()), [myRegs, eventEnd]);
 
   // ---------- Acções ----------
 
@@ -500,8 +512,11 @@ const Events = () => {
               {myRegs.length > 0 && (
                 <section id="minhas-inscricoes" className="mb-14 scroll-mt-24">
                   <h2 className="font-serif text-2xl mb-4">As minhas inscrições</h2>
+                  {currentRegs.length === 0 && (
+                    <p className="text-sm text-muted-foreground mb-2">Não tem inscrições em próximos eventos.</p>
+                  )}
                   <div className="space-y-4">
-                    {myRegs.map((reg) => {
+                    {currentRegs.map((reg) => {
                       const ev = eventById[reg.event_id];
                       const opt = optionById[reg.option_id];
                       const included = optionParts(opt, partsById);
@@ -679,6 +694,43 @@ const Events = () => {
                       );
                     })}
                   </div>
+
+                  {/* Inscrições de eventos que já terminaram: só para consulta. */}
+                  {pastRegs.length > 0 && (
+                    <div className="mt-5">
+                      <button
+                        type="button"
+                        onClick={() => setShowPastRegs((v) => !v)}
+                        aria-expanded={showPastRegs}
+                        className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+                      >
+                        <ChevronDown className={`w-4 h-4 transition-transform ${showPastRegs ? "rotate-180" : ""}`} />
+                        {showPastRegs ? "Esconder eventos anteriores" : `Ver eventos anteriores (${pastRegs.length})`}
+                      </button>
+                      {showPastRegs && (
+                        <ul className="mt-3 divide-y divide-border rounded-2xl border border-border bg-card">
+                          {[...pastRegs].reverse().map((reg) => {
+                            const ev = eventById[reg.event_id];
+                            const opt = optionById[reg.option_id];
+                            return (
+                              <li key={reg.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                                <span className="min-w-0">
+                                  <span className="block text-sm font-medium">{ev.title}</span>
+                                  <span className="block text-xs text-muted-foreground first-letter:uppercase">
+                                    {dateRange(partsOf(ev.id).flatMap((p) => partSessions(p)))} · {opt.name}
+                                    {fmtPrice(opt.price_eur) && ` · ${fmtPrice(opt.price_eur)}`}
+                                  </span>
+                                </span>
+                                <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${PAYMENT_CLASSES[reg.payment_status]}`}>
+                                  {PAYMENT_LABELS[reg.payment_status]}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </section>
               )}
 

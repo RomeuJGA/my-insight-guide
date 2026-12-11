@@ -18,7 +18,7 @@ import {
   type PaymentStatus, type Recurrence, type EventsData,
   PAYMENT_LABELS, PAYMENT_CLASSES, loadEventsData, fmtShort, fmtPrice, errorText, openProof,
   localDate, localTime, toLocalInputSafe, describePartSchedule, endOfMonth, WEEKDAYS_PLURAL,
-  sendEventEmail, runRenewals, lisbonMonth,
+  sendEventEmail, runRenewals, lisbonMonth, partSessions,
 } from "@/lib/events";
 
 const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
@@ -226,6 +226,21 @@ const AdminEvents = () => {
   useEffect(() => { load(); }, [load]);
 
   const { events, parts, options } = data;
+  // Lista: próximos (por omissão), anteriores ou todos. Um evento é anterior quando acabou a última sessão.
+  const [listFilter, setListFilter] = useState<"upcoming" | "past" | "all">("upcoming");
+  const eventEnded = useCallback((eventId: string) => {
+    const ends = parts.filter((p) => p.event_id === eventId).flatMap((p) => {
+      const dur = p.ends_at ? Math.max(0, +new Date(p.ends_at) - +new Date(p.starts_at)) : 0;
+      return partSessions(p).map((d) => +d + dur);
+    });
+    return ends.length > 0 && Math.max(...ends) < Date.now();
+  }, [parts]);
+  const listedEvents = useMemo(() => {
+    if (listFilter === "all") return events;
+    const list = events.filter((e) => (listFilter === "past") === eventEnded(e.id));
+    // Próximos: o mais próximo primeiro.
+    return listFilter === "upcoming" ? [...list].sort((a, b) => +new Date(a.starts_at) - +new Date(b.starts_at)) : list;
+  }, [events, listFilter, eventEnded]);
   const partsById = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p])), [parts]);
   const optionById = useMemo(() => Object.fromEntries(options.map((o) => [o.id, o])), [options]);
   const partsOf = (eventId: string) => parts.filter((p) => p.event_id === eventId);
@@ -940,13 +955,31 @@ const AdminEvents = () => {
         </div>
       )}
 
+      {!loading && events.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="Filtrar eventos">
+          {([["upcoming", "Próximos"], ["past", "Anteriores"], ["all", "Todos"]] as const).map(([key, label]) => {
+            const n = key === "all" ? events.length : events.filter((e) => (key === "past") === eventEnded(e.id)).length;
+            return (
+              <button key={key} type="button" role="tab" aria-selected={listFilter === key} onClick={() => setListFilter(key)}
+                className={`px-3.5 py-1 rounded-full text-sm border transition-smooth ${listFilter === key ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:text-foreground"}`}>
+                {label} <span className="opacity-70">({n})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {loading ? (
         <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
       ) : events.length === 0 ? (
         <p className="text-sm text-muted-foreground py-8 text-center">Ainda não há eventos. Crie o primeiro.</p>
+      ) : listedEvents.length === 0 ? (
+        <p className="text-sm text-muted-foreground py-8 text-center">
+          {listFilter === "past" ? "Ainda não há eventos anteriores." : "Não há eventos próximos. Crie um novo ou duplique um anterior."}
+        </p>
       ) : (
         <ul className="divide-y divide-border">
-          {events.map((ev) => {
+          {listedEvents.map((ev) => {
             const past = new Date(ev.starts_at).getTime() < Date.now();
             const n = regCounts[ev.id] ?? 0;
             const nOpt = optionsOf(ev.id).length;
