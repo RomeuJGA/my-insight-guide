@@ -27,7 +27,7 @@ import {
 import {
   type EventItem, type EventPart, type Registration, type EventsData, type Subscription,
   PAYMENT_LABELS, PAYMENT_CLASSES, REGISTERED_BADGE, PROOF_ACCEPT,
-  loadEventsData, visibleOptions, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
+  loadEventsData, visibleOptions, deadlineLabel, fmtShort, fmtPrice, describePartSchedule, partSessions, linkAvailableFrom,
   optionParts, optionAvailable, sharedSchedule, changeDeadline, canChange, partSeatsLeft,
   isValidPhone, errorText, validateProofFile, uploadProof, openProof, sendEventEmail,
 } from "@/lib/events";
@@ -661,6 +661,14 @@ const Events = () => {
                                 <PartLine key={p.id} part={p} seatsLeft={partSeatsLeft(p, seats)} hideDate={!!sharedSchedule(evParts)} />
                               ))}
                             </ul>
+                            {(() => {
+                              const dl = deadlineLabel(ev);
+                              return dl && (
+                                <p className={`text-sm flex items-center gap-1.5 -mt-2 mb-5 ${dl.closed ? "text-muted-foreground" : "text-foreground font-medium"}`}>
+                                  <Clock className="w-3.5 h-3.5 shrink-0" /> {dl.text}
+                                </p>
+                              );
+                            })()}
 
                             {single && fmtPrice(single.price_eur) && (
                               <p className="text-sm mb-5">
@@ -697,7 +705,14 @@ const Events = () => {
         <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-serif text-2xl">Inscrição</DialogTitle>
-            <DialogDescription>{registering?.title}</DialogDescription>
+            <DialogDescription>
+              {registering?.title}
+              {registering && deadlineLabel(registering) && (
+                <span className="flex items-center gap-1.5 mt-1 text-xs">
+                  <Clock className="w-3 h-3 shrink-0" /> {deadlineLabel(registering)!.text}
+                </span>
+              )}
+            </DialogDescription>
           </DialogHeader>
           {registering && (
             <div className="space-y-4">

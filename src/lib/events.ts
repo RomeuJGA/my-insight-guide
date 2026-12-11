@@ -195,6 +195,16 @@ export const fmtDateTime = (iso: string) =>
 export const fmtShort = (iso: string) =>
   new Date(iso).toLocaleString("pt-PT", { dateStyle: "short", timeStyle: "short" });
 
+/** Prazo de inscrição do evento, para mostrar ao cliente (null se não houver prazo). */
+export function deadlineLabel(ev: Pick<EventItem, "registration_deadline">): { closed: boolean; text: string } | null {
+  if (!ev.registration_deadline) return null;
+  const d = new Date(ev.registration_deadline);
+  if (Date.now() >= d.getTime()) return { closed: true, text: "Inscrições encerradas" };
+  const day = d.toLocaleDateString("pt-PT", { timeZone: "Europe/Lisbon", day: "numeric", month: "long" });
+  const time = d.toLocaleTimeString("pt-PT", { timeZone: "Europe/Lisbon", hour: "2-digit", minute: "2-digit" });
+  return { closed: false, text: `Inscrições até ${day}, às ${time}` };
+}
+
 export const fmtDay = (d: Date) => d.toLocaleDateString("pt-PT", { day: "numeric", month: "long" });
 export const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
 

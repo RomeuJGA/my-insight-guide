@@ -301,14 +301,14 @@ export function buildAccessApprovedEmail(name: string | null, appUrl: string) {
 // ---------- Aviso de novo evento ----------
 
 export type AnnouncementData = {
-  event: { id: string; title: string; description: string | null; image_url: string | null };
+  event: { id: string; title: string; description: string | null; image_url: string | null; registration_deadline: string | null };
   parts: Part[];
   options: { name: string; price_eur: number | null }[];
 };
 
 /** Carrega o evento, as actividades e as opções activas para o aviso. */
 export async function loadAnnouncementData(admin: SupabaseClient, eventId: string): Promise<AnnouncementData | null> {
-  const { data: event } = await admin.from("events").select("id, title, description, image_url, status, starts_at")
+  const { data: event } = await admin.from("events").select("id, title, description, image_url, status, starts_at, registration_deadline")
     .eq("id", eventId).maybeSingle();
   if (!event) return null;
   const [{ data: parts }, { data: options }] = await Promise.all([
@@ -347,6 +347,9 @@ export function buildAnnouncementEmail(d: AnnouncementData, name: string | null,
     <p style="margin:0 0 12px;font-size:20px;color:#1a1a1a;">${esc(d.event.title)}</p>
     ${shared ? `<p style="margin:0 0 6px;font-family:Arial,sans-serif;font-size:14px;color:#555;">${esc(cap(shared))}</p>` : ""}
     <table width="100%" cellpadding="0" cellspacing="0">${partsHtml}</table>
+    ${d.event.registration_deadline
+      ? `<p style="margin:14px 0 0;font-family:Arial,sans-serif;font-size:14px;color:#1a2e22;"><strong>Inscrições até ${esc(fmt(d.event.registration_deadline, { day: "numeric", month: "long" }))}, às ${esc(time(d.event.registration_deadline))}</strong></p>`
+      : ""}
     ${optionsHtml}
   </td></tr></table>`;
 
